@@ -1828,10 +1828,9 @@ rejuvenation alike.
 
 | | |
 |---|---|
-| distributions that stage | `normal`, `uniform`, `flip`, `exponential`, `laplace`, `cauchy` |
-| refused | `gamma`, `beta` — both need `lgamma`, which WGSL has not got |
-| refused | `categorical` — its weights want an indexed buffer read, which is a gather |
-| refused | `dirichlet` — needs `lgamma`, and its value is a vector |
+| distributions that stage | `normal`, `uniform`, `flip`, `exponential`, `laplace`, `cauchy`, `gamma`, `beta` |
+| refused | `categorical` — its parameter is a row of weights, and a dual's parameters are scalars |
+| refused | `dirichlet` — its score needs a loop, and its value is a vector |
 | state per `scan-i` | at most **fifteen** components |
 
 The ceiling is the device's, not a shortcut: `fold-i` carries one
@@ -1861,10 +1860,10 @@ A model that cannot stage is not broken. It stays on the fiber path,
 which is the general case and remains the oracle — so the refusals say
 what was wrong and where, rather than miscompiling into something
 plausible: a global, an unregistered helper, a distribution with no
-device score, an address used twice, a computed index (that is a gather,
-with different in-place safety), arithmetic on a batched choice, a buffer
-indexed by a state value, and a generative function with no source to
-read.
+device score, an address used twice, arithmetic on a batched choice, a
+buffer indexed by a state value, and a generative function with no source
+to read. A computed index is NOT refused: it is a gather, an indexed read,
+and `(view-ref mu (view-ref zs i))` stages.
 
 One refusal is worth singling out because it is easy to misread as a bug.
 A **declared** function is hand-written WGSL and has no host meaning at
@@ -2840,13 +2839,13 @@ scale or in a divisor, an address flowing through a DECLARED-only helper
 applied to *data* does not block anything, because an expression free of
 the address is a constant for this update whatever it contains.
 
-What is missing is the whole device half, and two things gate it. The
-subset has **no gather**, so `mu[z]` cannot be expressed and every
-conjugacy that needs an assignment — a mixture's mean, a Dirichlet over
-categories — is out of reach until [§6](#a-gather-primitive) lands. The
-other gate is gone: a Gibbs kernel wants a score and a sufficient
-statistic in one pass, and two reductions in one kernel now coexist. So
-this is the fiber path only, for one reason rather than two.
+What is missing is the whole device half. Both of its gates are gone:
+`mu[z]` stages now, because a computed index is a gather and an indexed
+read is safe; and a Gibbs kernel's score and sufficient statistic, two
+reductions in one kernel, coexist. What still blocks a conjugacy that
+needs an assignment — a mixture's mean, a Dirichlet over categories — is
+this file: it refuses a batched choice, so `demos/mixture-gibbs.scm`
+writes its mean step by hand.
 
 ### Infrastructure
 

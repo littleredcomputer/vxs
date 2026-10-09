@@ -77,9 +77,10 @@
 ;; them present without a line changing here. Nothing listed them, so
 ;; nothing had to be told.
 ;;
-;; Still absent: logpdf-categorical needs an indexed buffer read, the
-;; gather this file refuses; logpdf-dirichlet needs a loop, which the dual
-;; language has not got -- its host version iterates over a view, and a
+;; Still absent: logpdf-categorical's parameter is a row of weights, and a
+;; dual's parameters are scalars -- reading one weight is a gather, which is
+;; allowed, but no family takes a row. logpdf-dirichlet needs a loop, which
+;; the dual language has not got -- its host version iterates over a view, and a
 ;; loop-free form would need vector parameters, which caps the component
 ;; count at four and would narrow an any-K function. A model naming one is
 ;; refused with the family in hand.
@@ -122,9 +123,9 @@
 ;;   :index  a batch-i or scan-i index, which stands for itself.
 ;;   :state  a scan-i state component, which also stands for itself — but
 ;;           is NOT an index, so it cannot be used to read a buffer. That
-;;           distinction is the whole of why these are two kinds: indexing
-;;           by a state value is a gather, and a gather is a different
-;;           primitive with different in-place safety.
+;;           distinction is the whole of why these are two kinds: a state
+;;           holds an f32 quantity, so it cannot stand where an index's
+;;           bare symbol is read as :u32 (see stage-index).
 
 (define (env-bind env name kind payload)
   (cons (cons name (cons kind payload)) env))

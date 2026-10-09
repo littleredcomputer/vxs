@@ -154,9 +154,9 @@
          ((eq? head '*) (ir-affine-prod (cdr e) addr))
          ((eq? head '/) (ir-affine-quot (cdr e) addr))
          ((eq? head 'call) (ir-affine (ir-inline e) addr))
-         ;; A batched choice or a buffer read indexed BY the address would
-         ;; be a gather, which staging refuses upstream for its own
-         ;; reasons; say so here too rather than fall through.
+         ;; A batched choice or a buffer read indexed BY the address is a
+         ;; gather. Staging allows it, but it is not affine in the address,
+         ;; so no conjugate update reads it; say so rather than fall through.
          (else (error 'gibbs
                       "the address enters an expression that is not arithmetic"
                       head)))))

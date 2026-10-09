@@ -472,8 +472,9 @@
   (let loop ((i 0) (acc 0.0))
     (if (= i (view-length ws)) acc (loop (+ i 1) (+ acc (view-ref ws i))))))
 
-;; Not a dual: reading a weight needs an indexed buffer read, which is the
-;; gather lib/stage.scm refuses, so there is no device half to write yet.
+;; Not a dual: its parameter is a whole ROW of weights, and a dual's
+;; parameters are scalars. Reading one weight is a gather, which staging
+;; allows, so what is missing is a family whose parameter is a row.
 (define (logpdf-categorical v ws)
   (let ((k (view-length ws))
         (i (inexact->exact (round v))))
