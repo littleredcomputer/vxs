@@ -45,14 +45,15 @@
 ;;;   - a draw: an entry that writes a sampled index, not a score
 ;;; None of the three exists yet, so this file is their specification.
 ;;;
-;;; MEASURED, from one shared random start, 500 documents of 40 tokens:
-;;; the sequential chain finds all ten bars by sweep 100 and then jitters
-;;; around a log-joint of -76300. The synchronous chain follows the same
-;;; curve about twice as slowly -- 8 bars at sweep 100, all 10 by 200, at
-;;; -76800 and still closing. Same answer, twice the sweeps: stale counts
-;;; cost iterations, not correctness, on this problem. A device pays that
-;;; in throughput, which is what a device has. The host pays 0.55 s a
-;;; sequential sweep and 0.78 s a synchronous one, so 100 sweeps run here.
+;;; MEASURED, from one shared random start, 500 documents of 40 tokens,
+;;; snapshots every 5 sweeps (see TRACE): the sequential chain has all ten
+;;; bars at sweep 95, the synchronous chain at sweep 115. Early on the lag
+;;; is about double -- the first bar at 30 against 50, five bars at 45
+;;; against 70 -- and then it closes. Same answer, about 20 more sweeps:
+;;; stale counts cost iterations, not correctness, on this problem, and a
+;;; device pays that in throughput, which is what a device has. The host
+;;; pays 0.55 s a sequential sweep and 0.78 s a synchronous one, so 100
+;;; sweeps run here; the figures above come from a run of 200.
 ;;;
 ;;; THE CONDITIONAL IS CHECKED BEFORE IT IS USED, on a corpus small enough
 ;;; to afford it: setting z_i to each k in turn and evaluating the collapsed
@@ -73,6 +74,7 @@
 (define BETA 0.1)
 (define SWEEPS 100)
 (define SEED 20261009)
+(define TRACE "/tmp/lda-bars.trace")   ; every 5th sweep, both chains
 
 ;; Streams: 0 builds the corpus, 1 the starting topics, 2+s sweep s. A
 ;; token's draw in a sweep is addressed by (token, sweep), so it is the
@@ -408,6 +410,19 @@
 (define t-draw 0.0)
 (define (seconds thunk) (car (time thunk)))
 
+;; A snapshot is one line: chain, sweep, log-joint, then phi row-major --
+;; K topics of V words -- so a plotting script needs no reader for it.
+(define snapshots '())
+(define (snapshot! chain s n)
+  (set! snapshots
+        (cons (cons (list chain s (log-joint corpus n))
+                    (let loop ((cell (- (* K V) 1)) (acc '()))
+                      (if (< cell 0)
+                          acc
+                          (loop (- cell 1)
+                                (cons (phi n (quotient cell V) (modulo cell V)) acc)))))
+              snapshots)))
+
 (display "sweep   sequential   synchronous") (newline)
 (let sweep ((s 0))
   (if (<= s SWEEPS)
@@ -421,7 +436,9 @@
               (let ((tmp z-syn)) (set! z-syn z-next) (set! z-next tmp))))
         (set! t-count (+ t-count (seconds (lambda () (count-all! corpus n-syn z-syn)))))
         (if (= 0 (modulo s 5))
-            (begin (display (pad s 5))
+            (begin (snapshot! "sequential" s n-seq)
+                   (snapshot! "synchronous" s n-syn)
+                   (display (pad s 5))
                    (display (pad (r3 (log-joint corpus n-seq)) 13))
                    (display (pad (r3 (log-joint corpus n-syn)) 14))
                    (newline)))
@@ -445,3 +462,12 @@
 (display "per synchronous sweep a device would do ") (display (* N K))
 (display " weights and ") (display (* 2 N K)) (display " count reads, in four dispatches")
 (newline)
+
+(call-with-output-file TRACE
+  (lambda (p)
+    (for-each (lambda (snap)
+                (for-each (lambda (x) (display x p) (display " " p))
+                          (append (car snap) (cdr snap)))
+                (newline p))
+              (reverse snapshots))))
+(display "wrote ") (display TRACE) (newline)
