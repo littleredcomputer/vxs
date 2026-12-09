@@ -569,16 +569,41 @@
   createVxsModule({
     locateFile: (path) => (path.endsWith('.wasm') ? path + '?t=' + Date.now() : path),
   }).then((Module) => {
+    // STRINGS GO IN THROUGH THE HEAP, NEVER THROUGH cwrap's 'string' TYPE.
+    // That type copies the argument onto the wasm STACK, which is 64 KB.
+    // lib/wgsl.scm passed 64 KB on 2026-09-21, and from then on every
+    // watch-mode registration of it overran the stack by ~2 KB -- silently,
+    // since an -O3 build checks nothing, so the cost turned up later as
+    // "memory access out of bounds" in whichever program the damage
+    // happened to reach. Small demos survived; a 100k-point wrangle did not.
+    // A pasted program past 64 KB would do the same. malloc has no such
+    // ceiling, and the copy is the same copy either way.
+    //
+    // 3 bytes of UTF-8 per UTF-16 unit is the worst case (a surrogate pair
+    // is 2 units and 4 bytes), so the buffer is always big enough without
+    // exporting lengthBytesUTF8.
+    const heapStringFn = (name, returnType, nStrings) => {
+      const f = Module.cwrap(name, returnType, Array(nStrings).fill('number'));
+      return (...strings) => {
+        const ptrs = strings.map((s) => {
+          const n = s.length * 3 + 1;
+          const p = Module._malloc(n);
+          Module.stringToUTF8(s, p, n);
+          return p;
+        });
+        try { return f(...ptrs); } finally { ptrs.forEach((p) => Module._free(p)); }
+      };
+    };
     try {
       Module._vxs_init();
-      vxsEval = Module.cwrap('vxs_eval', 'string', ['string']);
-      vxsEvalJson = Module.cwrap('vxs_eval_json', 'string', ['string']);
+      vxsEval = heapStringFn('vxs_eval', 'string', 1);
+      vxsEvalJson = heapStringFn('vxs_eval_json', 'string', 1);
       vxsStepFibers = Module.cwrap('vxs_step_fibers', 'number', ['number']);
       vxsActiveFibersCount = Module.cwrap('vxs_active_fibers_count', 'number', []);
       vxsClearFibers = Module.cwrap('vxs_clear_fibers', null, []);
       vxsStatsJson = Module.cwrap('vxs_stats_json', 'string', []);
       vxsLibNames = Module.cwrap('vxs_lib_names', 'string', []);
-      vxsRegisterLib = Module.cwrap('vxs_register_lib', null, ['string', 'string']);
+      vxsRegisterLib = heapStringFn('vxs_register_lib', null, 2);
 
       isWasmReady = true;
       statusBadge.classList.add('active');
@@ -592,7 +617,7 @@
       // not work. Compare this against `make -s buildstamp` and the
       // question stops being arguable.
       try {
-        const stamp = Module.ccall('vxs_eval', 'string', ['string'], ['(vxs-build)']);
+        const stamp = vxsEval('(vxs-build)');
         logToTerm('✓ engine build ' + String(stamp).replace(/^"|"$/g, '').trim(), 'meta');
       } catch (e) { /* an older binary has no stamp, which is itself the answer */ }
 

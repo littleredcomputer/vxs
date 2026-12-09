@@ -19,6 +19,14 @@ CXXFLAGS        = -std=c++20 -O3 -Wall -Wextra -fno-strict-aliasing -fexceptions
 # and had to pass EMSDK_DIR by hand.
 EMSDK_DIR       ?= $(if $(EMSDK),$(EMSDK)/upstream/emscripten,)
 EMCC            = $(shell which em++ 2>/dev/null || echo $(EMSDK_DIR)/em++)
+# STACK_OVERFLOW_CHECK=2: every stack-pointer move is bounds-checked, so an
+# overrun of the 64 KB wasm stack aborts on the spot with "stack overflow"
+# instead of silently corrupting memory, found later as "memory access out
+# of bounds". That is how the watch-mode bug (lib/wgsl.scm passed 64 KB,
+# copied onto the stack by cwrap 'string') presented for two and a half
+# months. Level 1 is not enough: it only checks a cookie on return to JS,
+# and that bug crashed before returning. Measured cost of 2: about 2%.
+# testcases/test_watch_libs.js.
 EMFLAGS         = -std=c++20 -O3 -fno-strict-aliasing -fexceptions -fno-rtti $(DEFVER) \
                   -s WASM=1 \
                   -s MODULARIZE=1 \
@@ -27,6 +35,7 @@ EMFLAGS         = -std=c++20 -O3 -fno-strict-aliasing -fexceptions -fno-rtti $(D
                   -s EXPORTED_RUNTIME_METHODS='["ccall","cwrap","UTF8ToString","stringToUTF8"]' \
                   -s EXPORTED_FUNCTIONS='["_vxs_init","_vxs_eval","_vxs_eval_json","_vxs_step_fibers","_vxs_active_fibers_count","_vxs_clear_fibers","_vxs_stats_json","_vxs_settle_number","_vxs_settle_string","_vxs_settle_error","_vxs_settle_handle","_vxs_settle_bytes","_vxs_pending_externals","_vxs_host_handle_count","_vxs_lib_names","_vxs_register_lib","_malloc","_free","_vxs_settle_handle"]' \
                   -s ALLOW_MEMORY_GROWTH=1 \
+                  -s STACK_OVERFLOW_CHECK=2 \
                   -s NO_EXIT_RUNTIME=1
 
 NODE            = $(shell which node 2>/dev/null || echo $(EMSDK_DIR)/../../node/*/bin/node)
@@ -132,6 +141,7 @@ test-unit:
 test-wasm:
 	@echo "=== RUNNING WASM PRESETS & FIBER SCHEDULER TESTS ==="
 	$(Q)$(NODE) ../testcases/test_wasm_presets.js
+	$(Q)$(NODE) ../testcases/test_watch_libs.js
 
 # Browser output ports: where `display` actually lands in the wasm build.
 # Needs a real module with JS sinks attached, so it cannot live in the

@@ -219,7 +219,14 @@
     // handle even if EM_JS's own `Module` binding is not what we expect —
     // and so it can be poked from the console.
     globalThis.vxsModule = M;
-    ev = function (code) { return M.ccall('vxs_eval', 'string', ['string'], [code]); };
+    // Through the heap, not ccall's 'string' type, which copies onto the
+    // 64 KB wasm stack -- see heapStringFn in app.js for the bug that cost.
+    var evalPtr = M.cwrap('vxs_eval', 'string', ['number']);
+    ev = function (code) {
+      var n = code.length * 3 + 1, p = M._malloc(n);
+      M.stringToUTF8(code, p, n);
+      try { return evalPtr(p); } finally { M._free(p); }
+    };
     step = M.cwrap('vxs_step_fibers', 'number', ['number']);
     activeFibers = M.cwrap('vxs_active_fibers_count', 'number', []);
     clear();
