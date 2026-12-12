@@ -26,6 +26,19 @@
 (assert-equal "nested bracket vectors" [[1 2] [3 4]] (vector (vector 1 2) (vector 3 4)))
 (assert-equal "keyword literal" :test (string->keyword "test"))
 
+;; Set literals: #{...} reads as the list (set ...), as 'x reads as (quote x).
+;; An unclosed one is a read error, which guard cannot see, so it is verified
+;; by hand:
+;;
+;;   #{1 2
+;;   read error at line 1, column 1: '#{' is never closed
+(assert-equal "set literal" '(set 1 "a" :k) '#{1 "a" :k})
+(assert-equal "empty set literal" '(set) '#{})
+(assert-equal "nested set literals" '(set (set :a) [1 2]) '#{#{:a} [1 2]})
+(assert-equal "set literal in a map literal" '(set "x" "y") (:names '{:names #{"x" "y"}}))
+(assert-equal "unquote in a set literal" '(set 1 2) (let ((x 2)) `#{1 ,x}))
+(assert-equal "a set literal is one form" '(a (set b) c) '(a #{b} c))
+
 ;; Extended symbol characters
 (define ++ 100)
 (define --> 200)

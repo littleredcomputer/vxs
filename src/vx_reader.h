@@ -150,6 +150,16 @@ public:
       return read_vector();
     }
 
+    // Set #{ ... }, the set literal of EDN. It reads as the list (set ...),
+    // as 'x reads as (quote x): vxs has no set type, and a quoted EDN form
+    // carries its sets as data. It used to read as the symbol # and then a
+    // map, with no error.
+    if (c == '#' && peek_next() == '{') {
+      advance(); // #
+      advance(); // {
+      return read_set();
+    }
+
     // String
     if (c == '"') {
       return read_string();
@@ -373,6 +383,29 @@ private:
       ov->set(static_cast<uint32_t>(i), elements[i]);
     }
     return vec;
+  }
+
+  Value read_set() {
+    // The caller consumed both '#' and '{', so the opening is two bytes back.
+    const size_t open_at = cursor >= 2 ? cursor - 2 : 0;
+    std::vector<Value> elements;
+    bool closed = false;
+    while (!is_at_end()) {
+      skip_whitespace_and_comments();
+      if (peek() == '}') {
+        advance();
+        closed = true;
+        break;
+      }
+      elements.push_back(read_form());
+    }
+    if (!closed)
+      fault(open_at, "'#{' is never closed");
+    Value list = Value::nil();
+    for (auto it = elements.rbegin(); it != elements.rend(); ++it) {
+      list = vm.heap.cons(*it, list);
+    }
+    return vm.heap.cons(Value::from_symbol_id(vm.intern("set")), list);
   }
 
   Value read_string() {

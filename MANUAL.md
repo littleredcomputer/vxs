@@ -1129,6 +1129,22 @@ structure of maps is protected only one level deep and the sharing is
 invisible until something writes through it. Copy per level if you need
 independence all the way down.
 
+### `#{…}` reads as `(set …)`
+
+```scheme
+'#{"a" "b"}             ; => (set "a" "b")
+`(atom ,id :names #{,name})
+```
+
+vxs has no set type. `#{…}` is the set literal of EDN, and the reader
+turns it into the list `(set …)`, as it turns `'x` into `(quote x)`. So
+EDN data pastes into a quoted Scheme form unchanged, and its sets arrive
+as data. `set` is not bound, so an unquoted `#{1 2}` is an
+unbound-variable error. Before this, `#{1 2}` read as the symbol `#` and
+then a map, with no error.
+
+---
+
 ### String literals are immutable
 
 ```scheme
