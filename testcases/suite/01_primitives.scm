@@ -143,6 +143,33 @@
               "ab" (string-append "a" 'b))
 (assert-equal "and ordinary appends are unaffected"
               "abc" (string-append "a" "b" "c"))
+
+;; R7RS section 3.4: a string literal and a string of symbol->string are
+;; immutable, and it is an error to store into one. Every other procedure,
+;; read too, returns a new, mutable string.
+(define (literal) "abc")
+(assert-equal "string-set! refuses a literal"
+              #t (fails? (lambda () (string-set! (literal) 0 #\x))))
+(assert-equal "string-fill! refuses a literal"
+              #t (fails? (lambda () (string-fill! (literal) #\x))))
+(assert-equal "and the literal is unchanged" "abc" (literal))
+(assert-equal "string-set! refuses a string of symbol->string"
+              #t (fails? (lambda () (string-set! (symbol->string 'ab) 0 #\x))))
+(assert-equal "a copy of a literal is mutable"
+              "xbc" (let ((s (string-copy (literal)))) (string-set! s 0 #\x) s))
+(assert-equal "so is a string from string-append"
+              "xb" (let ((s (string-append "a" "b"))) (string-set! s 0 #\x) s))
+(assert-equal "and a string from read"
+              "xb" (let ((s (read (open-input-string "\"ab\"")))) (string-set! s 0 #\x) s))
+(assert-equal "but read-constant reads strings as literals: immutable"
+              #t (fails? (lambda () (string-set! (read-constant (open-input-string "\"ab\"")) 0 #\x))))
+(assert-equal "inside a structure too"
+              #t (fails? (lambda () (string-set! (cadr (read-constant (open-input-string "(1 \"ab\")"))) 0 #\x))))
+(assert-equal "string->immutable-string makes an immutable copy of a mutable string"
+              '("ab" #t) (let* ((s (string-copy "ab")) (i (string->immutable-string s)))
+                           (list i (fails? (lambda () (string-set! i 0 #\x))))))
+(assert-equal "and returns an immutable string itself"
+              #t (let ((s "ab")) (eq? s (string->immutable-string s))))
 (assert-equal "including the zero-argument case" "" (string-append))
 
 ;; The compound accessors must FAIL on a short list, not return nil.

@@ -281,7 +281,7 @@ static std::string emit_value_expr(VM &compile_vm, Value v, const std::vector<Ob
   } else if (v.is_keyword()) {
     out << "Value::from_keyword_id(vm.intern(\"" << compile_vm.get_symbol_name(v.as_keyword_id()) << "\"))";
   } else if (Heap::is_string(v)) {
-    out << "vm.heap.make_string(\"" << escape_cpp_string(std::string(v.as_ptr<ObjString>()->view())) << "\")";
+    out << "vm.heap.make_immutable_string(\"" << escape_cpp_string(std::string(v.as_ptr<ObjString>()->view())) << "\")";
   } else if (Heap::is_cons(v)) {
     out << "vm.heap.cons(" << emit_value_expr(compile_vm, Heap::car(v), closures)
         << ", " << emit_value_expr(compile_vm, Heap::cdr(v), closures) << ")";

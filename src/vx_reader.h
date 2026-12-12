@@ -32,7 +32,11 @@ struct ReaderError : std::runtime_error {
 //=============================================================================
 class Reader {
 public:
-  Reader(VM &vm, std::string_view source) : vm(vm), src(source), cursor(0) {}
+  // `program` is true for program text, whose string literals are immutable
+  // constants (R7RS section 3.4). `read` passes false: R7RS makes the objects
+  // that a procedure returns mutable, and read is a procedure.
+  Reader(VM &vm, std::string_view source, bool program = true)
+      : vm(vm), src(source), cursor(0), program(program) {}
 
   // How many bytes of `source` this reader has consumed so far — lets a
   // caller that fed it more than one form's worth of text (e.g. `read`
@@ -401,7 +405,8 @@ private:
     if (peek() != '"')
       fault(open_at, "string is never closed");
     advance();
-    return vm.heap.make_string(s);
+    // In program text, a literal constant: immutable (R7RS section 3.4).
+    return program ? vm.heap.make_immutable_string(s) : vm.heap.make_string(s);
   }
 
   Value read_atom() {
@@ -479,6 +484,7 @@ private:
   VM &vm;
   std::string_view src;
   size_t cursor;
+  bool program;
 };
 
 } // namespace vxs

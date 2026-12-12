@@ -328,6 +328,72 @@
               0 (let ((m {:a 1})) (map-delete! m :a) (map-count m)))
 (assert-equal "and the key is really gone"
               #f (let ((m {:a 1 :b 2})) (map-delete! m :a) (map-has? m :a)))
+
+;;--- string keys compare by value -----------------------------------------
+;; A string key compares by its characters, as string=? does: R7RS-large's
+;; default comparator, JavaScript's Map and Clojure agree. Every other key
+;; compares by identity, because a keyword or a symbol is interned. Strings
+;; used to compare by identity too, so {"a" 1 "a" 2} held two entries, and
+;; no string built at run time found a key.
+(define sk {"a" 1 "b" 2 "a" 3})
+(assert-equal "a repeated string key is one entry" 2 (map-count sk))
+(assert-equal "the last value wins, at the first position"
+              '(3 ("a" "b")) (list (map-ref sk "a") (map-keys sk)))
+(assert-equal "a built string finds its key" 3 (map-ref sk (string #\a)))
+(assert-equal "a string, a symbol and a keyword are three keys"
+              '(3 1 2 3) (let ((m {}))
+                           (map-set! m "a" 1) (map-set! m 'a 2) (map-set! m :a 3)
+                           (list (map-count m) (map-ref m (string #\a)) (map-ref m 'a) (map-ref m :a))))
+
+(define (skey i) (string-append "k" (number->string i)))
+(for-each
+ (lambda (n)
+   (let ((m {})
+         (tag (string-append " (" (number->string n) " string keys)")))
+     (do ((i 0 (+ i 1))) ((= i n)) (map-set! m (skey i) i))
+     (assert-true (string-append "built strings find every key" tag)
+                  (let loop ((i 0)) (cond ((= i n) #t) ((eqv? (map-ref m (skey i)) i) (loop (+ i 1))) (else #f))))
+     (map-set! m (skey 0) 'first)
+     (assert-true (string-append "an equal string replaces the value in place" tag)
+                  (and (eq? (map-ref m "k0") 'first) (= (map-count m) n) (equal? (car (map-keys m)) "k0")))
+     (map-delete! m (skey 1))
+     (assert-true (string-append "an equal string deletes the key" tag)
+                  (and (not (map-has? m "k1")) (= (map-count m) (- n 1)) (eqv? (map-ref m (skey (- n 1))) (- n 1))))
+     (assert-true (string-append "a copy finds its string keys" tag)
+                  (eqv? (map-ref (map-copy m) (skey 2)) 2))))
+ '(10 300))
+
+;; A map owns its string keys: it stores a mutable string key as an immutable
+;; copy, and shares an immutable one. The caller's string stays mutable, and
+;; a change to it does not touch the map. A contract violation is not
+;; catchable by guard (MANUAL section 3), so it is observed across a fiber.
+(define (refused? thunk)
+  (let ((f (future (thunk))))
+    (run-fibers)
+    (error-object? (touch/or-error f))))
+(define fk (string-copy "key"))
+(define fm {})
+(map-set! fm fk 1)
+(assert-equal "a mutable string stays mutable after it goes in as a key"
+              "xey" (begin (string-set! fk 0 #\x) fk))
+(assert-equal "and the change does not touch the map"
+              '(1 #f) (list (map-ref fm "key") (map-has? fm "xey")))
+(assert-equal "the map holds a copy" #f (eq? fk (car (map-keys fm))))
+(assert-equal "and the copy is immutable"
+              #t (refused? (lambda () (string-set! (car (map-keys fm)) 0 #\z))))
+(assert-equal "a map literal copies a mutable key too"
+              '("xb" 1) (let* ((s (string-append "a" "b")) (m {s 1}))
+                          (string-set! s 0 #\x) (list s (map-ref m "ab"))))
+(assert-equal "a literal key is shared, not copied"
+              #t (let* ((k "lit") (m {})) (map-set! m k 1) (eq? k (car (map-keys m)))))
+(assert-equal "so is a string of string->immutable-string"
+              #t (let* ((k (string->immutable-string (string-copy "imm"))) (m {})) (map-set! m k 1) (eq? k (car (map-keys m)))))
+(assert-equal "a new value for a key that is there already keeps the key"
+              #t (let ((k0 (car (map-keys fm))) (s (string-copy "key")))
+                   (map-set! fm s 2) (and (= (map-ref fm "key") 2) (eq? k0 (car (map-keys fm))))))
+(assert-equal "a deleted key leaves the caller's string as it was"
+              "yel" (let* ((s (string-copy "del")) (m {})) (map-set! m s 1) (map-delete! m "del")
+                      (string-set! s 0 #\y) s))
 (assert-equal "while its neighbours survive"
               2 (let ((m {:a 1 :b 2})) (map-delete! m :a) (map-ref m :b)))
 

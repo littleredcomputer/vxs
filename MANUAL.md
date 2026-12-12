@@ -987,10 +987,11 @@ More broadly, an unordered map iterates in hash order, and here that means
 wasm builds. Printed maps and emitted shader text would stop being
 reproducible.
 
-Keys are compared by **identity** (`eq?`), so symbols, keywords and
-numbers work as keys and a freshly built string does not find an equal
-one. Identity is also what makes every key hashable: its raw bits are the
-hash. That is sound because the collector never moves objects.
+A **string** key compares by its characters, as `string=?` does, and every
+other key by **identity** (`eq?`). A keyword or a symbol is interned, so
+identity is its equality, and its raw bits are its hash. That is sound
+because the collector never moves objects. See "Maps: string keys are
+values" below for why strings differ, and what a string key costs.
 
 A map under **64 keys carries no index** and scans instead. Measured, a
 scan at that size is lost in the interpreter's own per-call cost, and
@@ -1033,6 +1034,83 @@ or ask `map-has?`.
 
 ---
 
+### Maps: string keys are values
+
+```scheme
+(define m {"a" 1 "a" 2})   ; one entry: {"a" 2}
+(map-ref m (string #\a))   ; => 2: a string built at run time finds its key
+(define k (string-copy "key"))
+(map-set! m k 3)           ; the map stores an immutable copy of k
+(string-set! k 0 #\x)      ; fine: k is still yours, and m still has "key"
+```
+
+Map keys were designed for interned keywords, so every key compared by
+identity. A string could not be a useful key: `{"a" 1 "a" 2}` held two
+entries, and no string built at run time found one. Now a string key
+compares by its characters. That is the rule of R7RS-large's default
+comparator (SRFI 128), of JavaScript's `Map` and of Clojure, and it is how
+`equal?` already compares strings.
+
+**A map owns its string keys.** A key must not change while a map holds
+it, because its hash would change under the index. So a map stores a
+**mutable** string key as an immutable copy, and shares an **immutable**
+one. This is Ruby's rule for `Hash`. `map-set!` and every map constructor
+(`{…}`, `read`) apply it. A new value for a key that is there already
+copies nothing. Your string stays yours: a change to it does not touch the
+map, and `map-delete!` does not change it.
+
+An immutable key costs no copy (see "String literals are immutable"):
+
+- a string literal, or a string of `symbol->string`;
+- a string that `read-constant` reads, for example a host answer;
+- a string of `string->immutable-string`, which you can make once and use
+  as a key in many maps.
+
+A copy doubles memory only while you keep the mutable original, and that is
+the case in which the copy protects the map. A key built at run time, for
+example with `string-append`, is usually garbage after the insert.
+
+We rejected two other rules:
+
+- **Freeze in place:** `map-set!` made the caller's string immutable. It
+  cost no memory, but it changed a string for every other holder, and the
+  change stayed after `map-delete!`, because another map could still hold
+  the string.
+- **Refuse a mutable key:** Python's rule for lists. Each key built at run
+  time would need `string->immutable-string` by hand.
+
+A later step can let a map choose its key rule when it is made, the
+R7RS-large way (SRFI 125 hash tables over SRFI 128 comparators).
+
+**`equal?` compares two maps by identity.** `(equal? {:a 1} {:a 1})` is
+`#f`, and so is `equal?` of two lists or vectors that hold such maps. The
+work on string keys did not decide how two whole maps compare; Clojure
+compares their entries. This is open, to revisit.
+
+**A keyword lookup did not get slower.** String keys have their own index
+(`ObjMap::strings`) and their own lookup, out of line, so a keyword takes
+the path it took before. `testcases/bench_map.scm` gives what a lookup
+costs beyond a call of `eq?`, measured on an 8-core x86 box:
+
+| keys | 16 | 256 | 4096 | 65536 |
+|---|---|---|---|---|
+| keyword, before, ns | 20–22 | 24–26 | 24–31 | 46–49 |
+| keyword, now, ns | 19–20 | 23–25 | 23–25 | 43–46 |
+| string, now, ns | 54 | 41 | 39 | 70 |
+
+A string lookup hashes and compares characters. Below 64 keys it scans,
+and each comparison checks a length and then the bytes.
+
+The same benchmark builds a map from keys made in advance. The difference
+between the two rows is the cost of the copy:
+
+| keys | 256 | 4096 | 65536 |
+|---|---|---|---|
+| insert an immutable string, ns | 630–650 | 610–620 | 725–760 |
+| insert a mutable string, ns | 750–760 | 730–735 | 870–940 |
+
+---
+
 ### Maps: copy and delete
 
 ```scheme
@@ -1050,6 +1128,42 @@ original.
 structure of maps is protected only one level deep and the sharing is
 invisible until something writes through it. Copy per level if you need
 independence all the way down.
+
+### String literals are immutable
+
+```scheme
+(string-set! "abc" 0 #\x)                  ; [VM Error] string-set!: contract violation,
+                                           ;   expected a mutable string, got the immutable string "abc"
+(string-set! (string-copy "abc") 0 #\x)    ; fine: a copy is mutable
+```
+
+R7RS section 3.4: literal constants and the strings that `symbol->string`
+returns are immutable, and it is an error to store into one. vxs enforces
+that for strings: `string-set!` and `string-fill!` refuse an immutable
+string. These are immutable:
+
+- a string literal of program text, and a string of `symbol->string`;
+- a string that `(read-constant [port])` reads. It reads a datum as program
+  text reads a literal constant. Use it for data from a host;
+- the result of `(string->immutable-string s)`: `s` itself if it is
+  immutable, else an immutable copy (Racket's name and contract);
+- a map key (see "Maps: string keys are values").
+
+Every other procedure returns a new, mutable string, as R7RS requires:
+`string-copy`, `string-append`, `make-string`, `string`, `substring` and
+`read` among them.
+
+A string carries the bit in `Obj::flags`, so it costs no memory. The reader
+sets it only for program text and `read-constant` (`Reader`'s `program`
+argument), and the AOT
+emitter keeps it for compiled constants. Like every contract violation, the
+refusal is a native VM error that `guard` cannot catch (section 3).
+
+Before, a literal was mutable, so `(define (f) "abc")` could return a
+different string after a `string-set!` on its result. The same bit lets a
+map share an immutable string key and not copy it (see "Maps: string keys
+are values").
+Pairs and vectors of literals are still mutable.
 
 ---
 

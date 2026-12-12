@@ -118,6 +118,10 @@ struct ObjVector : Obj {
 //-----------------------------------------------------------------------------
 // 3. String
 //-----------------------------------------------------------------------------
+// The Obj::flags bit of an immutable string, which string-set! and
+// string-fill! refuse: a literal, a string of symbol->string, or a map key.
+inline constexpr uint16_t OBJ_FLAG_IMMUTABLE = 4;
+
 struct ObjString : Obj {
   static constexpr ObjType TYPE_TAG = ObjType::String;
   uint32_t length;
@@ -442,10 +446,20 @@ inline Value map_missing() { return Value::boolean_false(); }
 // future bridge will want. This is the layout V8's ordered hash tables and
 // CPython's compact dict use.
 //
-// Keys compare by IDENTITY (raw bits), so every key is hashable as a
-// uint64_t. That is sound only because the collector NEVER MOVES an
-// object: a pointer key's bits are stable for as long as the map can reach
-// it. A moving or compacting collector would have to rebuild every index.
+// A STRING KEY COMPARES BY ITS CHARACTERS, as string=? does: R7RS-large's
+// default comparator (SRFI 128), JavaScript's Map and Clojure all treat a
+// string as a value. Every other key compares by IDENTITY (raw bits): a
+// keyword or a symbol is interned, so identity is its equality, and its
+// lookup takes the path it took before strings were values. Identity for a
+// pointer key is sound only because the collector NEVER MOVES an object:
+// its bits are stable for as long as the map can reach it. A moving or
+// compacting collector would have to rebuild every index.
+//
+// A MAP OWNS ITS STRING KEYS. A string key must not change under the index,
+// so Heap::make_map and map-set! store a mutable string key as an immutable
+// copy (Ruby does the same), and share an immutable one: a literal (R7RS
+// section 3.4), a host answer from read-constant, or the result of
+// string->immutable-string. The caller's string stays the caller's.
 //
 // SMALL MAPS CARRY NO INDEX. Measured: below about 64 keys a linear scan
 // is lost in the interpreter's own per-call overhead (~85ns), and most maps
@@ -464,6 +478,14 @@ struct ObjMap : Obj {
   static constexpr ObjType TYPE_TAG = ObjType::Map;
   static constexpr size_t INDEX_THRESHOLD = 64;
 
+  // The string that key is, or nullptr. An immediate key (a keyword, a
+  // symbol, a number) answers with one tag test and no load.
+  static inline const ObjString *string_key(Value key) {
+    if (!key.is_ptr()) return nullptr;
+    const Obj *o = key.as_ptr<Obj>();
+    return o->type == ObjType::String ? static_cast<const ObjString *>(o) : nullptr;
+  }
+
   // splitmix64's finalizer. std::hash<uint64_t> is the identity in both
   // libc++ and libstdc++, and our keys are pointers with zero low bits
   // (alignment) and NaN-box tags in the high ones — identity hashing
@@ -477,8 +499,14 @@ struct ObjMap : Obj {
     }
   };
 
+  // Two indexes, so that a keyword lookup takes the same path as before
+  // strings were values: one hash table on raw bits, for every key but a
+  // string. A string key goes in its own table, on its characters. A view
+  // stays valid while its key is an entry: the entry keeps the string alive,
+  // the collector never moves it, and an erase rebuilds both tables.
   std::vector<std::pair<Value, Value>> entries;
-  std::unordered_map<uint64_t, uint32_t, KeyHash> index;   // raw key -> position
+  std::unordered_map<uint64_t, uint32_t, KeyHash> index;      // raw key -> position
+  std::unordered_map<std::string_view, uint32_t> strings;     // string key -> position
   bool indexed = false;
 
   inline ObjMap() : Obj(ObjType::Map) {}
@@ -493,14 +521,28 @@ struct ObjMap : Obj {
     for (auto &p : kvs) set(p.first, p.second);
   }
 
-  // Position of key, or -1.
+  // Position of key, or -1. A string key takes its own path, out of line,
+  // so that this one stays what it was before strings were values.
   inline int64_t find(Value key) const {
+    if (const ObjString *s = string_key(key)) [[unlikely]] return find_string(s);
     if (indexed) {
       auto it = index.find(key.raw);
       return it == index.end() ? -1 : static_cast<int64_t>(it->second);
     }
     for (size_t i = 0; i < entries.size(); ++i) {
       if (entries[i].first == key) return static_cast<int64_t>(i);
+    }
+    return -1;
+  }
+
+  [[gnu::noinline]] int64_t find_string(const ObjString *s) const {
+    if (indexed) {
+      auto it = strings.find(s->view());
+      return it == strings.end() ? -1 : static_cast<int64_t>(it->second);
+    }
+    for (size_t i = 0; i < entries.size(); ++i) {
+      const ObjString *e = string_key(entries[i].first);
+      if (e && e->view() == s->view()) return static_cast<int64_t>(i);
     }
     return -1;
   }
@@ -512,12 +554,15 @@ struct ObjMap : Obj {
 
   inline bool has(Value key) const { return find(key) >= 0; }
 
-  inline void set(Value key, Value val) {
-    int64_t i = find(key);
+  inline void set(Value key, Value val) { put(find(key), key, val); }
+
+  // set, given the result of find(key): a new value at position i, or else
+  // a new entry. map-set! uses it to find once and copy a new key between.
+  inline void put(int64_t i, Value key, Value val) {
     if (i >= 0) { entries[static_cast<size_t>(i)].second = val; return; }
     entries.push_back({key, val});
     if (indexed) {
-      index.emplace(key.raw, static_cast<uint32_t>(entries.size() - 1));
+      add_to_index(key, static_cast<uint32_t>(entries.size() - 1));
     } else if (entries.size() >= INDEX_THRESHOLD) {
       rebuild_index();
     }
@@ -536,6 +581,7 @@ struct ObjMap : Obj {
     entries = src.entries;
     indexed = false;
     index.clear();
+    strings.clear();
     if (entries.size() >= INDEX_THRESHOLD) rebuild_index();
   }
 
@@ -546,17 +592,28 @@ struct ObjMap : Obj {
     size_t n = entries.capacity() * sizeof(std::pair<Value, Value>);
     if (indexed) {
       n += index.bucket_count() * sizeof(void *)
-         + index.size() * (sizeof(uint64_t) + sizeof(uint32_t) + 2 * sizeof(void *));
+         + index.size() * (sizeof(uint64_t) + sizeof(uint32_t) + 2 * sizeof(void *))
+         + strings.bucket_count() * sizeof(void *)
+         + strings.size() * (sizeof(std::string_view) + sizeof(uint32_t) + 3 * sizeof(void *));
     }
     return n;
   }
 
 private:
+  inline void add_to_index(Value key, uint32_t position) {
+    if (const ObjString *s = string_key(key)) {
+      strings.emplace(s->view(), position);
+    } else {
+      index.emplace(key.raw, position);
+    }
+  }
+
   inline void rebuild_index() {
     index.clear();
+    strings.clear();
     index.reserve(entries.size() * 2);
     for (size_t i = 0; i < entries.size(); ++i) {
-      index.emplace(entries[i].first.raw, static_cast<uint32_t>(i));
+      add_to_index(entries[i].first, static_cast<uint32_t>(i));
     }
     indexed = true;
   }
@@ -902,14 +959,45 @@ public:
     return Rooted(*this, Value::from_ptr(v));
   }
 
+  // Keys go in through map_key; see "A MAP OWNS ITS STRING KEYS" at ObjMap.
+  // The pause keeps the copies alive until the map holds them.
   [[nodiscard]] inline Rooted make_map(std::vector<std::pair<Value, Value>> entries = {}) {
+    pause_gc();
+    for (auto &e : entries) e.first = map_key(e.first);
     ObjMap *m = allocate<ObjMap>(std::move(entries));
+    resume_gc();
     return Rooted(*this, Value::from_ptr(m));
+  }
+
+  // The key a map stores for `key`: an immutable copy of a mutable string,
+  // else the key itself. Unrooted: root the result or pause the collector.
+  inline Value map_key(Value key) {
+    if (!is_string(key) || is_immutable(key)) return key;
+    ObjString *s = allocate<ObjString>(key.as_ptr<ObjString>()->view());
+    s->flags = FLAG_IMMUTABLE;
+    return Value::from_ptr(s);
   }
 
   [[nodiscard]] inline Rooted make_string(std::string_view sv) {
     ObjString *s = allocate<ObjString>(sv);
     return Rooted(*this, Value::from_ptr(s));
+  }
+
+  // An immutable string, which string-set! and string-fill! refuse. R7RS
+  // section 3.4: literal constants and the strings that symbol->string
+  // returns are immutable, and it is an error to store into one. The reader
+  // (for program text and read-constant), symbol->string and the AOT emitter
+  // make their strings here, and so do map keys and string->immutable-string;
+  // every other procedure makes a new, mutable string, as R7RS requires.
+  static constexpr uint16_t FLAG_IMMUTABLE = OBJ_FLAG_IMMUTABLE;
+  [[nodiscard]] inline Rooted make_immutable_string(std::string_view sv) {
+    ObjString *s = allocate<ObjString>(sv);
+    s->flags = FLAG_IMMUTABLE;
+    return Rooted(*this, Value::from_ptr(s));
+  }
+
+  static inline bool is_immutable(Value v) {
+    return v.is_ptr() && (v.as_ptr<Obj>()->flags & FLAG_IMMUTABLE);
   }
 
   // Wraps std::cin/std::cout — not owned, closing this port is a no-op

@@ -1622,6 +1622,40 @@ static std::istream *resolve_in(VM &vm, uint32_t argc, Value *args, uint32_t por
   return &vm.in_stream();
 }
 
+// The body of read and read-constant. `program` makes the strings
+// immutable, as in program text (R7RS section 3.4).
+static Value read_datum(VM &vm, uint32_t argc, Value *args, bool program) {
+  std::istream *is = resolve_in(vm, argc, args, 0);
+  std::streampos start = is->tellg();
+  std::string s;
+  char c;
+  while (is->get(c)) s += c;
+  if (s.empty()) return Value::eof_obj();
+  // Covers quote_materialize below too, not just the read itself — it
+  // recursively reallocates the whole parsed tree (every cons cell, not
+  // just vector/map-shaped parts), and unlike the compiler's use of the
+  // same function (implicitly covered by compile_top_level's GCGuard),
+  // nothing here otherwise roots the freshly-read `form` between when
+  // the reader's own internal guard releases and quote_materialize
+  // finishes walking it.
+  GCGuard guard(vm.heap);
+  Reader reader(vm, s, program);
+  Value form = reader.read_form();
+  // Only the reader's own single form should be consumed from the
+  // stream — rewind past whatever it actually read (not the whole
+  // remaining stream, which was just slurped above to give it
+  // something to parse from) so a subsequent read continues from the
+  // right place instead of hitting EOF immediately.
+  is->clear();
+  is->seekg(start + static_cast<std::streamoff>(reader.position()));
+  // read has no compilation pass of its own (unlike code, which goes
+  // through the compiler's quote/quasiquote handling), so without this
+  // a [...]/{...} in the input would come back as the inert
+  // (vector ...)/(hash-map ...) call form the reader produces rather
+  // than an actual vector/map — see quote_materialize's comment.
+  return quote_materialize(vm, form);
+}
+
 // Formats a raised value for human consumption — used both to build an
 // error-object's own display (indirectly, via error's construction
 // below) and as RaiseEscape's fallback message, for whatever ends up
@@ -2612,35 +2646,14 @@ void VM::init_primitives() {
   }, 2, 2));
 
   def_global("read", heap.make_subr("read", [](VM &vm, uint32_t argc, Value *args) -> Value {
-    std::istream *is = resolve_in(vm, argc, args, 0);
-    std::streampos start = is->tellg();
-    std::string s;
-    char c;
-    while (is->get(c)) s += c;
-    if (s.empty()) return Value::eof_obj();
-    // Covers quote_materialize below too, not just the read itself — it
-    // recursively reallocates the whole parsed tree (every cons cell, not
-    // just vector/map-shaped parts), and unlike the compiler's use of the
-    // same function (implicitly covered by compile_top_level's GCGuard),
-    // nothing here otherwise roots the freshly-read `form` between when
-    // the reader's own internal guard releases and quote_materialize
-    // finishes walking it.
-    GCGuard guard(vm.heap);
-    Reader reader(vm, s);
-    Value form = reader.read_form();
-    // Only the reader's own single form should be consumed from the
-    // stream — rewind past whatever it actually read (not the whole
-    // remaining stream, which was just slurped above to give it
-    // something to parse from) so a subsequent read continues from the
-    // right place instead of hitting EOF immediately.
-    is->clear();
-    is->seekg(start + static_cast<std::streamoff>(reader.position()));
-    // read has no compilation pass of its own (unlike code, which goes
-    // through the compiler's quote/quasiquote handling), so without this
-    // a [...]/{...} in the input would come back as the inert
-    // (vector ...)/(hash-map ...) call form the reader produces rather
-    // than an actual vector/map — see quote_materialize's comment.
-    return quote_materialize(vm, form);
+    return read_datum(vm, argc, args, /*program=*/false);
+  }, 0, 1));
+
+  // (read-constant [port]) reads a datum as program text reads a literal
+  // constant: its strings are immutable. A host answer read this way goes
+  // into a map as a key without a copy. `read` keeps R7RS's mutable strings.
+  def_global("read-constant", heap.make_subr("read-constant", [](VM &vm, uint32_t argc, Value *args) -> Value {
+    return read_datum(vm, argc, args, /*program=*/true);
   }, 0, 1));
 
   auto subr_filter = [](VM &vm, uint32_t argc, Value *args) -> Value {
@@ -4653,7 +4666,16 @@ void VM::init_primitives() {
       }
       return Value::unspecified();
     }
-    args[0].as_ptr<ObjMap>()->set(args[1], args[2]);
+    ObjMap *m = args[0].as_ptr<ObjMap>();
+    // A new mutable string key goes in as an immutable copy (see ObjMap);
+    // a new value for a key that is there already copies nothing.
+    int64_t i = m->find(args[1]);
+    if (i < 0 && Heap::is_string(args[1]) && !Heap::is_immutable(args[1])) {
+      Rooted key(vm.heap, vm.heap.map_key(args[1]));
+      m->put(i, key, args[2]);
+    } else {
+      m->put(i, args[1], args[2]);
+    }
     return args[0];
   };
   def_global("map-set!", heap.make_subr("map-set!", subr_map_set, 3, 3));
@@ -4776,7 +4798,8 @@ void VM::init_primitives() {
 
   def_global("symbol->string", heap.make_subr("symbol->string", [](VM &vm, uint32_t, Value *args) -> Value {
     if (!args[0].is_symbol()) return vm.heap.make_string("");
-    return vm.heap.make_string(vm.get_symbol_name(args[0].as_symbol_id()));
+    // Immutable, as R7RS section 3.4 says the strings of symbol->string are.
+    return vm.heap.make_immutable_string(vm.get_symbol_name(args[0].as_symbol_id()));
   }, 1, 1));
 
   def_global("string->symbol", heap.make_subr("string->symbol", [](VM &vm, uint32_t, Value *args) -> Value {
@@ -5312,9 +5335,25 @@ void VM::init_primitives() {
     return vm.heap.make_string(std::string(args[0].as_ptr<ObjString>()->view()));
   }, 1, 1));
 
+  // (string->immutable-string s): s itself if it is immutable, else an
+  // immutable copy (Racket's name and contract). A map shares such a key,
+  // so a key made here once goes into any number of maps without a copy.
+  def_global("string->immutable-string", heap.make_subr("string->immutable-string", [](VM &vm, uint32_t, Value *args) -> Value {
+    if (!Heap::is_string(args[0])) {
+      vxs_fail(vm, "string->immutable-string: contract violation, expected a string, got " + vm.format_value(args[0]));
+      return Value::unspecified();
+    }
+    return vm.heap.map_key(args[0]);
+  }, 1, 1));
+
   def_global("string-set!", heap.make_subr("string-set!", [](VM &vm, uint32_t, Value *args) -> Value {
     if (!Heap::is_string(args[0])) {
       vxs_fail(vm, "string-set!: contract violation, expected a string, got " + vm.format_value(args[0]));
+      return Value::unspecified();
+    }
+    if (Heap::is_immutable(args[0])) {
+      vxs_fail(vm, "string-set!: contract violation, expected a mutable string, got the immutable string " +
+                       vm.format_value(args[0]) + " (a literal, a map key, or a string from symbol->string, string->immutable-string or read-constant)");
       return Value::unspecified();
     }
     ObjString *os = args[0].as_ptr<ObjString>();
@@ -5333,8 +5372,13 @@ void VM::init_primitives() {
     return Value::unspecified();
   }, 3, 3));
 
-  def_global("string-fill!", heap.make_subr("string-fill!", [](VM &, uint32_t, Value *args) -> Value {
+  def_global("string-fill!", heap.make_subr("string-fill!", [](VM &vm, uint32_t, Value *args) -> Value {
     if (!Heap::is_string(args[0]) || !args[1].is_char()) return Value::unspecified();
+    if (Heap::is_immutable(args[0])) {
+      vxs_fail(vm, "string-fill!: contract violation, expected a mutable string, got the immutable string " +
+                       vm.format_value(args[0]) + " (a literal, a map key, or a string from symbol->string, string->immutable-string or read-constant)");
+      return Value::unspecified();
+    }
     ObjString *os = args[0].as_ptr<ObjString>();
     std::memset(os->chars, args[1].as_char(), os->length);
     return Value::unspecified();
