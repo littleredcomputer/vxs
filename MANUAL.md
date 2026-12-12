@@ -2515,6 +2515,31 @@ moved.
 
 ---
 
+#### ⚠️ Open: found on short programs typed one line at a time
+
+These turned up when vxs ran short programs that people typed, one line at a time. Each one has a short repro.
+None has a fix yet.
+
+- **A local `yield` is ignored.** `(define (f) (define (yield x) (* 2 x)) (yield 21))` gives `#<unspecified>`,
+  and `(let ((yield (lambda (x) x))) (yield 5))` does too. The compiler inlines the fiber primitive `(yield)`
+  even where a local binding shadows the name, so the error is silent. A query compiler lost every binding
+  of its helper `yield` until the helper got another name.
+- **A read error cannot be caught.** `(guard (e (#t 'caught)) (read (open-input-string "[a")))` stops the
+  fiber: `read error at line 1, column 1: '[' is never closed`. By §3's own line, bad input is an
+  environmental error, and R7RS gives it `read-error?`. A program that reads text that someone typed must
+  check the brackets first, or read in a fiber behind `touch/or-error`.
+- **`flip` in a generative function.** `(define-gen (coin p) (at :heads (flip p)))` then
+  `(sample (coin 0.7) 1)` gives `-: contract violation, expected a number, got #t`. The sample is `#t` or
+  `#f`, and the score of the choice wants `1` or `0`.
+- **`equal?` on maps is identity.** `(equal? {:a 1} {:a 1})` gives `#f`.
+- **`string-length` counts bytes.** `(string-length "ü")` gives `2`, where R7RS says characters. Columns that
+  hold non-ASCII text do not align.
+- **Common procedures are missing:** `sort`, `fold`, `string-downcase`, `string-upcase`, `string-index`,
+  `string-search-forward`, `exact`. Programs wrote `string-trim`, `string-downcase`, `string-prefix?`, an
+  insertion sort, `sum` and `iota` for themselves.
+- **No exact rationals.** `1/3` reads as a symbol, so it is an unbound variable.
+
+
 ### Planned
 
 #### A gather primitive
