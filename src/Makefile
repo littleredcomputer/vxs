@@ -94,7 +94,7 @@ wasm: vx_vm.cpp vx_wasm.cpp vx_value.h vx_heap.h vx_vm.h vx_reader.h vx_compiler
 buildstamp:
 	@echo "$(BUILDSTAMP)"
 
-test: vx-scheme wasm test-suite test-gc test-unit test-wasm test-ports test-async test-gpu test-aot test-repl test-r4rs
+test: vx-scheme wasm test-suite test-gc test-threads test-unit test-wasm test-ports test-async test-gpu test-aot test-repl test-r4rs
 	@echo ""
 	@echo "════════════════════════════════════════════════════════════════"
 	@echo "  ✨ ALL TEST PHASES PASSED ✨"
@@ -133,6 +133,13 @@ test-gc-stress: vx-scheme
 test-gc:
 	@echo "=== RUNNING MARK-AND-SWEEP GC UNIT & STRESS TESTS ==="
 	$(Q)$(CXX) $(CXXFLAGS) vx_vm.cpp ../testcases/test_vx_gc.cpp -o test_gc && ./test_gc && rm test_gc
+
+# Several VMs on several threads at once. Before each thread kept its own
+# fiber list, this crashed in four runs of five. `tsan` runs it under
+# ThreadSanitizer, which names a race instead of hoping for a crash.
+test-threads:
+	@echo "=== RUNNING SEVERAL VMS ON SEVERAL THREADS ==="
+	$(Q)$(CXX) $(CXXFLAGS) -pthread vx_vm.cpp ../testcases/test_vx_threads.cpp -o test_threads && ./test_threads && rm test_threads
 
 test-unit:
 	@echo "=== RUNNING STRUCTURED UNIT MATRIX ==="
@@ -249,6 +256,19 @@ asan: vx_vm.cpp main.cpp vx_value.h vx_heap.h vx_vm.h vx_reader.h vx_compiler.h 
 	@rm -f vx-scheme-asan
 	@echo "  ✅ [PASS] no ASan reports"
 
+# The thread test under ThreadSanitizer. On Linux, setarch -R turns off
+# address randomization, because TSan rejects the memory map that a recent
+# kernel gives it ("unexpected memory mapping").
+tsan: vx_vm.cpp vx_value.h vx_heap.h vx_vm.h vx_reader.h vx_compiler.h vx_embedded_libs.h
+	@echo "=== BUILDING + RUNNING THE THREAD TEST UNDER THREADSANITIZER ==="
+	$(Q)$(CXX) -std=c++20 -O1 -g -fsanitize=thread -fno-strict-aliasing \
+	    -fexceptions -fno-rtti $(DEFVER) \
+	    vx_vm.cpp ../testcases/test_vx_threads.cpp -o test-threads-tsan
+	$(Q)if command -v setarch >/dev/null; then setarch $$(uname -m) -R ./test-threads-tsan; \
+	    else ./test-threads-tsan; fi
+	@rm -f test-threads-tsan
+	@echo "  ✅ [PASS] no TSan reports"
+
 # Deliberately NOT part of `test`: these print maze art, series tables and
 # pi digits, and check nothing. test-r4rs runs the same programs against
 # golden files and reports a total time. This target is for when you
@@ -263,5 +283,5 @@ bench: vx-scheme
 	./vx-scheme ../testcases/series.scm
 
 clean:
-	rm -f *.o vx_embedded_libs.h vx-scheme vx-scheme-asan vxs-* test_fibers ack_bin ack_aot.out a.out
+	rm -f *.o vx_embedded_libs.h vx-scheme vx-scheme-asan test-threads-tsan vxs-* test_fibers ack_bin ack_aot.out a.out
 	rm -rf *.dSYM

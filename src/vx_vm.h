@@ -345,8 +345,10 @@ struct Fiber {
   // check drowned its own signal in 39,000 false positives.
   Obj *owner = nullptr;
 
+  // One list per thread, not per process: a VM and its fibers stay on the
+  // thread that made them, so VMs on different threads never share it.
   static std::vector<Fiber *> &live() {
-    static std::vector<Fiber *> v;
+    static thread_local std::vector<Fiber *> v;
     return v;
   }
 
