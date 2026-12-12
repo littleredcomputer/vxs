@@ -30,9 +30,9 @@
 
 ;;;   There are three optional tests:
 ;;; (TEST-CONT) tests multiple returns from call-with-current-continuation
-;;; 
+;;;
 ;;; (TEST-SC4) tests procedures required by R4RS but not by IEEE
-;;; 
+;;;
 ;;; (TEST-DELAY) tests DELAY and FORCE, which are not required by
 ;;;   either standard.
 
@@ -232,7 +232,7 @@
 	`((foo ,(- 10 3)) ,@(cdr '(c)) . ,(car '(cons))))
 
 ;;; sqt is defined here because not all implementations are required to
-;;; support it. 
+;;; support it.
 (define (sqt x)
 	(do ((i 0 (+ i 1)))
 	    ((> (* i i) x) (- i 1))))
@@ -252,7 +252,7 @@
 (define first car)
 (test 1 'define (first '(1 2)))
 ;; We now use this test with our compiler, which elects to open-code
-;; +; consequently, this test wouldn't pass, since you can't really 
+;; +; consequently, this test wouldn't pass, since you can't really
 ;; give + a new definition that will stick.  I don't see in the spec
 ;; where this behavior is required so I've commented out this test
 ;; for now.
@@ -647,14 +647,14 @@
     (define log2
       (let ((l2 (log 2)))
 	(lambda (x) (/ (log x) l2))))
-    
+
     (define (slow-frexp x)
       (if (zero? x)
 	  (list f0.0 0)
 	  (let* ((l2 (log2 x))
 		 (e (floor (log2 x)))
 		 (e (if (= l2 e)
-			(inexact->exact e) 
+			(inexact->exact e)
 			(+ (inexact->exact e) 1)))
 		 (f (/ x (expt 2 e))))
 	    (list f e))))
@@ -678,7 +678,7 @@
 			 minval
 			 eps)))
 		 (slow-frexp x)))))
-  
+
     (define (float-print-test x)
       (define (testit number)
 	(eqv? number (string->number (number->string number))))
@@ -700,7 +700,7 @@
 
     (define (mult-float-print-test x)
       (let ((res #t))
-	(for-each 
+	(for-each
 	 (lambda (mult)
 	   (or (float-print-test (* mult x)) (set! res #f)))
 	 (map string->number
@@ -711,7 +711,7 @@
     (SECTION 6 5 6)
     (test #t 'float-print-test (float-print-test f0.0))
     (test #t 'mult-float-print-test (mult-float-print-test f1.0))
-    (test #t 'mult-float-print-test (mult-float-print-test 
+    (test #t 'mult-float-print-test (mult-float-print-test
 				     (string->number "3.0")))
     (test #t 'mult-float-print-test (mult-float-print-test
 				     (string->number "7.0")))
@@ -1060,7 +1060,7 @@
 ;;; other than escape procedures.  I am indebted to
 ;;; raja@copper.ucs.indiana.edu (Raja Sooriamurthi) for fixing this
 ;;; code.  The function leaf-eq? compares the leaves of 2 arbitrary
-;;; trees constructed of conses.  
+;;; trees constructed of conses.
 (define (next-leaf-generator obj eot)
   (letrec ((return #f)
 	   (cont (lambda (x)

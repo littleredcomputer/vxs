@@ -24,7 +24,7 @@
 	(else (stream-filter pred (stream-cdr stream)))))
 
 (define (stream-ref s n)
-  (if (= n 0) 
+  (if (= n 0)
       (stream-car s)
       (stream-ref (stream-cdr s) (- n 1))))
 

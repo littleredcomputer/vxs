@@ -5,7 +5,7 @@ VERSION         = 0.8
 # made?" is a question that comes up — and guessing at it costs far more
 # than printing it.
 BUILDSTAMP      = $(shell date -u +%H:%M:%SZ)-$(shell git rev-parse --short HEAD 2>/dev/null || echo nogit)
-DEFVER          = -DVERSION=$(VERSION) -DVXS_BUILD='"$(BUILDSTAMP)"' 
+DEFVER          = -DVERSION=$(VERSION) -DVXS_BUILD='"$(BUILDSTAMP)"'
 CXXFLAGS        = -std=c++20 -O3 -Wall -Wextra -fno-strict-aliasing -fexceptions -fno-rtti $(DEFVER)
 
 # Where emscripten lives, discovered rather than assumed. In order:

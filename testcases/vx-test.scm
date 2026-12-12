@@ -10,20 +10,27 @@
 (define bitwise-and logand)
 (define bitwise-not lognot)
 
-(define (file=? f1 f2)                          ; compare two open files for 
-  (let loop ((c1 (read-char f1))                ; bytewise equality.
-	     (c2 (read-char f2)))
-    (cond ((eof-object? c1)                     ; if both files EOF at the 
-	   (eof-object? c2))                    ; same time, we win, else
-	  ((eof-object? c2)                     ; the streams aren't equal.
-	   #f)
-	  (else
-	   (if (eqv? c1 c2)                     ; two equal chars? keep going
-	       (loop (read-char f1)
-		     (read-char f2))
-	       #f)))))                          ; unequal characters: lose.
+;; The lines of an open file, each without spaces or tabs at its end, and with no empty lines at the end of
+;; the file. The repository's hooks trim the reference files, and some programs print a space at the end
+;; of a line, so the comparison ignores both.
+(define (trimmed-lines port)
+  (define (trim chars)                          ; chars is the line, last char first
+    (let loop ((cs chars))
+      (if (and (pair? cs) (memv (car cs) '(#\space #\tab #\return)))
+          (loop (cdr cs))
+          (list->string (reverse cs)))))
+  (let loop ((line '()) (lines '()))
+    (let ((c (read-char port)))
+      (cond ((eof-object? c)
+             (let drop ((ls (cons (trim line) lines)))
+               (if (and (pair? ls) (string=? (car ls) "")) (drop (cdr ls)) (reverse ls))))
+            ((char=? c #\newline) (loop '() (cons (trim line) lines)))
+            (else (loop (cons c line) lines))))))
 
-(define testcases '("r4rstest" "pi" "scheme" "dynamic" "earley" "maze" 
+(define (file=? f1 f2)                          ; compare two open files, line by line
+  (equal? (trimmed-lines f1) (trimmed-lines f2)))
+
+(define testcases '("r4rstest" "pi" "scheme" "dynamic" "earley" "maze"
                     "dderiv" "boyer" "puzzle" "ack" "sieve" "cf" "series"
                     "amb"))
 
@@ -39,7 +46,7 @@
 	 (ok (file=? (open-input-file outfile)   ; compare it with good output
 		     (open-input-file goodfile))))
     (cons ok (car result))))                     ; return (pass? . elapsed time)
-  
+
 (let ((total-time 0.0)
       (any-failed? #f))
   (for-each                                       ; run all testcases
@@ -64,4 +71,3 @@
   ;; caller) actually notice a regression here — PASS/FAIL lines alone
   ;; are only useful to a human watching the terminal.
   (if any-failed? (exit 1)))
-

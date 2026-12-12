@@ -27,7 +27,7 @@ enum Opcode : uint8_t {
   OP_TRUE,
   OP_FALSE,
   OP_UNSPECIFIED,
-  
+
   OP_POP,
 
   OP_DEF_GLOBAL,

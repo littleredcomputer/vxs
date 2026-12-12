@@ -701,7 +701,7 @@
       (if temp
         ((code2 rte) temp)
         (code3 rte)))))
-              
+
 ; - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 
 (define (gen-and code1 code2)
@@ -1080,4 +1080,3 @@
   (display r)
   (if (not (equal? r '("eight" "eleven" "five" "four" "nine" "one" "seven" "six" "ten" "three" "twelve" "two")))
       (error "wrong result" r) ) )
-

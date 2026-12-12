@@ -64,7 +64,7 @@
   (cons binding env))
 
 (define (extend-env-with-env env ext-env)
-  ; extends environment env with environment ext-env 
+  ; extends environment env with environment ext-env
   ; a binding for a key in ext-env hides any binding in env for
   ; the same key (see dynamic-lookup)
   ; returns the extended environment
@@ -317,7 +317,7 @@
 (define (dynamic-parse-body env body)
   ; <body> = <definition>* <expression>+
   (define (def-var* f-env body)
-    ; finds the defined variables in a body and returns an 
+    ; finds the defined variables in a body and returns an
     ; environment containing them
     (if (pair? body)
         (let ((n-env (def-var f-env (car body))))
@@ -334,15 +334,15 @@
                         (let ((pattern (cadr clause)))
                           (cond
                            ((symbol? pattern)
-                            (extend-env-with-binding 
-                             f-env 
+                            (extend-env-with-binding
+                             f-env
                              (gen-binding pattern
                                           (dynamic-parse-action-var-def pattern))))
                            ((and (pair? pattern) (symbol? (car pattern)))
                             (extend-env-with-binding
                              f-env
                              (gen-binding (car pattern)
-                                          (dynamic-parse-action-var-def 
+                                          (dynamic-parse-action-var-def
                                            (car pattern)))))
                            (else f-env)))
                         f-env))
@@ -493,7 +493,7 @@
              (bresults (cdr env-ast)))
         (dynamic-parse-action-named-let-expression
          vres bresults
-         (dynamic-parse-body (extend-env-with-env 
+         (dynamic-parse-body (extend-env-with-env
                       (extend-env-with-binding env vbind)
                       nenv) body)))
       (error 'dynamic-parse-named-let "Illegal named let-expression: ~s" args)))
@@ -732,16 +732,16 @@
 ; Implementation of Union/find data structure in Scheme
 ;----------------------------------------------------------------------------
 
-;; for union/find the following attributes are necessary: rank, parent 
+;; for union/find the following attributes are necessary: rank, parent
 ;; (see Tarjan, "Data structures and network algorithms", 1983)
 ;; In the Scheme realization an element is represented as a single
-;; cons cell; its address is the element itself; the car field contains 
+;; cons cell; its address is the element itself; the car field contains
 ;; the parent, the cdr field is an address for a cons
 ;; cell containing the rank (car field) and the information (cdr field)
 
 
 ;; general union/find data structure
-;; 
+;;
 ;; gen-element: Info -> Elem
 ;; find: Elem -> Elem
 ;; link: Elem! x Elem! -> Elem
@@ -763,7 +763,7 @@
   (set-cdr! (cdr elem) info))
 
 ; (define (find! x)
-;   ; finds the class representative of x and sets the parent field 
+;   ; finds the class representative of x and sets the parent field
 ;   ; directly to the class representative (a class representative has
 ;   ; '() as its parent) (uses path halving)
 ;   ;(display "Find!: ")
@@ -780,7 +780,7 @@
 ;               (find! ppx)))))))
 
 (define (find! elem)
-  ; finds the class representative of elem and sets the parent field 
+  ; finds the class representative of elem and sets the parent field
   ; directly to the class representative (a class representative has
   ; '() as its parent)
   ;(display "Find!: ")
@@ -817,7 +817,7 @@
 (define asymm-link! (lambda (l x) (set-car! l x)))
 
 ;(define (asymm-link! elem-1 elem-2)
-  ; links elem-1 onto elem-2 no matter what rank; 
+  ; links elem-1 onto elem-2 no matter what rank;
   ; does not update the rank of elem-2 and does not return a value
   ; the two arguments must be distinct
   ;(display "AsymmLink: ")
@@ -1041,7 +1041,7 @@
 
 ;; forall: (Tvar -> Tvar) -> TVar
 ;; fix: (Tvar -> Tvar) -> Tvar
-;;  
+;;
 ;; instantiate-type: TVar -> TVar
 
 ; type constructor literal for polymorphic types
@@ -1078,7 +1078,7 @@
   ; instantiates type tv and returns a generic instance
   (let* ((tv-rep (find! tv))
          (tv-def (tvar-def tv-rep)))
-    (cond 
+    (cond
      ((null? tv-def)
       tv-rep)
      ((eqv? (type-con tv-def) ptype-con)
@@ -1095,14 +1095,14 @@
         (error 'fix "Illegal recursive type: ~s"
                (list (tvar-show new-tvar) '= (tvar-show inst-tvar)))
         (begin
-          (set-def! new-tvar 
+          (set-def! new-tvar
                     (type-con inst-def)
                     (type-args inst-def))
           new-tvar))))
 
-  
+
 ;----------------------------------------------------------------------------
-;       Constraint management 
+;       Constraint management
 ;----------------------------------------------------------------------------
 
 
@@ -1118,8 +1118,8 @@
 ; returns the right-hand side of a constraint
 
 (define (constr-show c)
-  (cons (tvar-show (car c)) 
-        (cons '= 
+  (cons (tvar-show (car c))
+        (cons '=
               (cons (tvar-show (cdr c)) '()))))
 
 
@@ -1135,7 +1135,7 @@
         (cons (gen-constr lhs rhs) global-constraints))
   '())
 
-(define (glob-constr-show) 
+(define (glob-constr-show)
   ; returns printable version of global constraints
   (map constr-show global-constraints))
 
@@ -1146,7 +1146,7 @@
 
 ;(load "typ-mgmt.so")
 
-(define (normalize-global-constraints!) 
+(define (normalize-global-constraints!)
   (normalize! global-constraints)
   (init-global-constraints!))
 
@@ -1330,14 +1330,14 @@
   ;; occurrences)
   ;; ***Note***: e is a symbol (legal identifier)
   (ast-gen identifier e))
- 
+
 (define (dynamic-parse-action-null-arg)
   ;; dynamic-parse-action for a null list of arguments in a procedure call
   (ast-gen null-arg '()))
 
 (define (dynamic-parse-action-pair-arg a1 a2)
   ;; dynamic-parse-action for a non-null list of arguments in a procedure call
-  ;; a1 is the result of parsing the first argument, 
+  ;; a1 is the result of parsing the first argument,
   ;; a2 the result of parsing the remaining arguments
   (ast-gen pair-arg (cons a1 a2)))
 
@@ -1427,7 +1427,7 @@
       ((7) (list 'cons (ast-show (car syntax-arg)) (ast-show (cdr syntax-arg))))
       ((9) (ast-arg syntax-arg))
       ((11) (cons (ast-show (car syntax-arg)) (ast-show (cdr syntax-arg))))
-      ((12) (cons 'lambda (cons (ast-show (car syntax-arg)) 
+      ((12) (cons 'lambda (cons (ast-show (car syntax-arg))
                                 (map ast-show (cdr syntax-arg)))))
       ((13) (cons 'if (cons (ast-show (car syntax-arg))
                             (cons (ast-show (cadr syntax-arg))
@@ -1534,7 +1534,7 @@
    prog)
   '())
 
-; write-file 
+; write-file
 
 (define (write-to-file prog filename)
   ; write a program to a file
@@ -1804,7 +1804,7 @@
   (list
    (cons tag-counter no-tag-counter)
    (cons untag-counter no-untag-counter)
-   (cons may-untag-counter no-may-untag-counter)))  
+   (cons may-untag-counter no-may-untag-counter)))
 
 
 ;; tag-show
@@ -1867,7 +1867,7 @@
                                        (tag-ast-show (cdr syntax-arg)))))
       ((9) (ast-arg syntax-arg))
       ((11) (let ((proc-tvar (find! (ast-tvar (car syntax-arg)))))
-              (cons (untag-show proc-tvar 
+              (cons (untag-show proc-tvar
                                 (tag-ast-show (car syntax-arg)))
                     (tag-ast-show (cdr syntax-arg)))))
       ((12) (tag-show syntax-tvar
@@ -2250,7 +2250,7 @@
                                                (list-type tv1)))
                                         (list-type tv2)))))
    (cons 'call-with-current-continuation
-         (forall2 (lambda (tv1 tv2) 
+         (forall2 (lambda (tv1 tv2)
                    (procedure (convert-tvars
                                (list (procedure
                                       (convert-tvars
@@ -2306,7 +2306,7 @@
 (define no-ops 0)
 
 
-(define doit 
+(define doit
   (lambda ()
     (i!)
     (let ((foo (dynamic-parse-file "dynamic.scm")))

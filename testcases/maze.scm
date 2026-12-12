@@ -56,9 +56,9 @@
 ;        (slop (modulo M n)))
 ;     (let loop ((r (rand)))
 ;       (if (> r slop)
-;         (modulo r n)  
+;         (modulo r n)
 ;         (loop (rand))))))
-; 
+;
 ; (define (rngtest)
 ;   (display "implementation ")
 ;   (srand 1)
@@ -107,7 +107,7 @@
 ;;; cdr = (). Set equality is determined by comparing representatives using
 ;;; EQ?. A representative's car contains the number of elements in the set.
 
-;;; The speed of the algorithm comes because when we chase links to find 
+;;; The speed of the algorithm comes because when we chase links to find
 ;;; representatives, we collapse links by changing all the cells in the path
 ;;; we followed to point directly to the representative, so that next time
 ;;; we walk the cdr-chain, we'll go directly to the representative in one hop.
@@ -126,7 +126,7 @@
             (else
              (if (not (eq? r s))        ; Now zip down the list again,
                  (let lp ((x s))        ; changing everyone's cdr to r.
-                   (let ((next (cdr x)))        
+                   (let ((next (cdr x)))
                      (cond ((not (eq? r next))
                             (set-cdr! x r)
                             (lp next))))))
@@ -238,7 +238,7 @@
            ;; If the new set of reachable cells is the whole set
            ;; of cells, quit.
            (if (not (set-equal? set1 set2))
-               (let ((walls (cell:walls c1))    
+               (let ((walls (cell:walls c1))
                      (wall-mask (bitwise-not (wall:bit wall))))
                  (union! set1 set2)
                  (set-cell:walls c1 (bitwise-and walls wall-mask))
@@ -247,10 +247,10 @@
 
 
 
-;;; Some simple DFS routines useful for determining path length 
+;;; Some simple DFS routines useful for determining path length
 ;;; through the maze.
 
-;;; Build a DFS tree from ROOT. 
+;;; Build a DFS tree from ROOT.
 ;;; (DO-CHILDREN proc maze node) applies PROC to each of NODE's children.
 ;;; We assume there are no loops in the maze; if this is incorrect, the
 ;;; algorithm will diverge.
@@ -432,7 +432,7 @@
          (walls '())
          (add-wall (lambda (o n b) ; owner neighbor bit
                      (set! walls (cons (make-wall o n b) walls)))))
-        
+
     ;; Do everything but the bottom row.
     (do ((x (* (- ncols 1) 3) (- x 3)))
         ((< x 0))
@@ -467,7 +467,7 @@
 
 
 ;;; Find the cell ctop from the top row, and the cell cbot from the bottom
-;;; row such that cbot is furthest from ctop. 
+;;; row such that cbot is furthest from ctop.
 ;;; Return [ctop-x, ctop-y, cbot-x, cbot-y].
 
 (define (pick-entrances harr)
@@ -496,7 +496,7 @@
                     (entrance (vector-ref result 1))
                     (exit (vector-ref result 2)))
                 (tp-lp max-len entrance exit (- tcol 1)))))))))
-                
+
 
 
 ;;; Apply PROC to each node reachable from CELL.
@@ -576,12 +576,12 @@
 ;;; / \_/ \_/
 ;;; \_/ \_/ \
 ;;; / \_/ \_/
-;;; \_/ \_/ 
+;;; \_/ \_/
 
 ;;; Top part of top row looks like this:
 ;;;    _   _  _   _
 ;;;  _/ \_/ \/ \_/ \
-;;; /        
+;;; /
 
 (define output #f) ; the list of all characters written out, in reverse order.
 
@@ -630,7 +630,7 @@
           ((>= c ncols2))
         ;; The dot/space for the even col just behind c.
         (write-ch (dot/space harr r (- c 1)))
-        (display-hexbottom (cell:walls (href/rc harr r c))))    
+        (display-hexbottom (cell:walls (href/rc harr r c))))
 
       (cond ((odd? ncols)
              (write-ch (dot/space harr r (- ncols 1)))
@@ -644,7 +644,7 @@
         (display-hexbottom (cell:walls (href/rc harr r c)))
         ;; The dot/space is for the odd col just after c, on row below.
         (write-ch (dot/space harr (- r 1) (+ c 1))))
-      
+
       (cond ((odd? ncols)
              (display-hexbottom (cell:walls (href/rc harr r (- ncols 1)))))
             ((not (zero? r)) (write-ch #\\)))

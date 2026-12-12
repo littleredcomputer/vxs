@@ -1,13 +1,13 @@
 ;;
-;; Run all the tests we have in the same interpreter context, 
+;; Run all the tests we have in the same interpreter context,
 ;; many times.
-;; 
+;;
 
 (let test-loop ((i 0))
   (if (= i 500)
       'ok
       (begin
-	(map 
+	(map
 	 (lambda (test)
 	   (load (string-append test ".scm"))
 	   (display "#complete: ")

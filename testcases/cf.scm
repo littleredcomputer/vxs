@@ -2,7 +2,7 @@
 (load "stream.scm")
 
 ;
-; Given a continued fraction in the form of a stream of 
+; Given a continued fraction in the form of a stream of
 ; integers, return the stream of convergents.  (The stream
 ; actually returns a list (num denom quotient) ).
 ;

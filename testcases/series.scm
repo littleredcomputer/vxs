@@ -36,7 +36,7 @@
   (cons-stream (/ n)
 	       (stream-map - (pi-summands (+ n 2)))))
 
-(define pi-stream 
+(define pi-stream
   (scale-stream (partial-sums (pi-summands 1)) 4))
 
 (display-stream-n pi-stream 10)
@@ -58,13 +58,13 @@
 (newline)
 
 (define (make-tableau transform s)
-  (cons-stream s 
+  (cons-stream s
 	       (make-tableau transform
 			     (transform s))))
 
 
 (define (accelerated-sequence transform s)
-  (stream-map stream-car 
+  (stream-map stream-car
 	      (make-tableau transform s)))
 
 (display-stream-n (accelerated-sequence euler-transform

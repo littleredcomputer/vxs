@@ -43,7 +43,7 @@ const presets = {
         (let ((sx (+ (/ w 2) (* x 55)))
               (sy (- (- h 30) (* y 55))))
           (canvas-draw-circle sx sy 1.0 0.25 0.95 0.45 0.75))
-        
+
         (let* ((r (random 100))
                (next-coords
                 (cond
@@ -54,10 +54,10 @@ const presets = {
                                   (+ (* 0.23 x) (* 0.22 y) 1.6)))
                   (else     (list (+ (* -0.15 x) (* 0.28 y))
                                   (+ (* 0.26 x) (* 0.24 y) 0.44))))))
-          
+
           (if (= (remainder count 50) 0)
               (yield))
-          
+
           (if (< count n-points)
               (loop (car next-coords) (cadr next-coords) (+ count 1))
               'fern-complete))))))
@@ -83,14 +83,14 @@ const presets = {
            (accept? (< (random 1.0) alpha))
            (nx (if accept? prop-x curr-x))
            (ny (if accept? prop-y curr-y)))
-      
+
       (if accept?
           (canvas-draw-circle nx ny 2.2 0.2 0.8 1.0 0.45)
           (canvas-draw-circle prop-x prop-y 1.0 0.9 0.2 0.3 0.15))
-      
+
       (if (= (remainder samples 5) 0)
           (yield))
-      
+
       (if (< samples 100)
           (loop nx ny (+ samples 1) (if accept? (+ accepted 1) accepted))
           'mcmc-done))))

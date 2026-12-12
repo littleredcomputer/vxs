@@ -21,7 +21,7 @@
 		  (set-cdr! subtable
 			    (cons (cons key-2 value)
 				  (cdr subtable)))))
-	    (set-cdr! local-table 
+	    (set-cdr! local-table
 		      (cons (list key-1
 				  (cons key-2 value))
 			    (cdr local-table)))))
@@ -31,7 +31,7 @@
 	    ((eq? m 'insert-proc!) insert!)
 	    (else (error "Unknown operation -- TABLE" m))))
     dispatch))
-			     
+
 ;;
 ;; Tagged list from [SICP 2ed. p. 369]
 ;;
@@ -40,4 +40,3 @@
   (if (pair? exp)
       (eq? (car exp) tag)
       false))
-

@@ -26,9 +26,9 @@
 ;;; BOYER -- Logic programming benchmark, originally written by Bob Boyer.
 ;;; Fairly CONS intensive.
 
-;;; vxs: As in SICP 2ed. p. 271, our "get" primitive returns 
+;;; vxs: As in SICP 2ed. p. 271, our "get" primitive returns
 ;;; #f for a nonexistent property.  This code, on the other hand,
-;;; is expecting to receive '() in that case.  We've changed all 
+;;; is expecting to receive '() in that case.  We've changed all
 ;;; the existing 'gets' to cl-get, defined below.
 
 (if (eq? (scheme-implementation-type) 'vxs)
@@ -287,5 +287,5 @@
 
 (setup)
 
-(display (test)) 
+(display (test))
 (newline)

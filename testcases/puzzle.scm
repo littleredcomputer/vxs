@@ -135,17 +135,17 @@
   (definePiece 0 1 3 0)
   (definePiece 0 3 0 1)
   (definePiece 0 0 1 3)
-  
+
   (definePiece 1 2 0 0)
   (definePiece 1 0 2 0)
   (definePiece 1 0 0 2)
-  
+
   (definePiece 2 1 1 0)
   (definePiece 2 1 0 1)
   (definePiece 2 0 1 1)
-  
+
   (definePiece 3 1 1 1)
-  
+
   (vector-set! *piececount* 0 13)
   (vector-set! *piececount* 1 3)
   (vector-set! *piececount* 2 1)
@@ -165,4 +165,3 @@
 
 (start)
 (newline)
-

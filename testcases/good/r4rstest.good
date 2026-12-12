@@ -541,7 +541,7 @@ SECTION(6 10 3)
 
 Passed all tests
 
-;testing inexact numbers; 
+;testing inexact numbers;
 SECTION(6 5 5)
 (#<primitive:inexact?> 3.9)  ==> #t
 (inexact? #t)  ==> #t
@@ -581,7 +581,7 @@ SECTION(6 5 6)
 To fully test continuations do:
 (test-cont)
 
-;testing scheme 4 functions; 
+;testing scheme 4 functions;
 SECTION(6 7)
 (#<primitive:string->list> "P l")  ==> (#\P #\space #\l)
 (#<primitive:string->list> "")  ==> ()
@@ -598,7 +598,7 @@ SECTION(6 10 4)
 Passed all tests
 
 
-;testing DELAY and FORCE; 
+;testing DELAY and FORCE;
 SECTION(6 9)
 (delay 3)  ==> 3
 (delay (3 3))  ==> (3 3)
@@ -608,4 +608,3 @@ SECTION(6 9)
 (force 3)  ==> 3
 
 Passed all tests
-

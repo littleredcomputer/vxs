@@ -54,6 +54,7 @@ class Server(socketserver.ThreadingTCPServer):
     those in a row point at everything except the cause. Diagnosed from a
     forwarded-port setup, where it is reproducible and obvious.
     """
+
     allow_reuse_address = True
     daemon_threads = True
     request_queue_size = 64
