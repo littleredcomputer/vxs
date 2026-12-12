@@ -2459,6 +2459,25 @@ Guarded in layer 05 over ten thousand iterations, many times the old
 threshold. `testcases/repro/scan_gc.scm` is kept as the discovery route
 and now passes.
 
+#### ✅ `(map :who rows)` gave `(() ())` — **fixed**
+
+Found on a list of maps, the shape of a query's rows. A
+keyword is a procedure (`(:who m)` works, and `(procedure? :who)` is
+`#t`), and so are a map and a vector. But each higher-order subr —
+`apply`, `map`, `for-each`, `filter`, `call-with-values` and the vector
+and string ones — tested for a subr and a closure only, and skipped
+anything else. `(map :who rows)` gave a list of `()` of the right length,
+and `(map 5 xs)` gave the same, where an error was due.
+
+They now call through `VM::call_value`, which applies what the CALL
+instruction applies, and raises an error for anything else. The rule for
+a keyword, map or vector as a procedure lives in one place,
+`VM::apply_accessor`, which CALL and TAILCALL share with it. TAILCALL
+also gains the check that CALL had: `(:k)` with no argument in tail
+position read the callee's own slot and gave `#f`.
+
+Guarded in layer 01.
+
 #### ✅ Two `fold-i`s in one kernel no longer collide — **done**
 
 A kernel body with two folds used to emit `var acc_2` **twice** at function

@@ -247,6 +247,24 @@
   (assert-equal "map as procedure" 0.8 (m :version))
   (assert-equal "keyword as procedure" #t (:fast? m)))
 
+;; A keyword, a map or a vector is a procedure wherever a procedure goes,
+;; not only in call position. The higher-order subrs tested for a closure
+;; and a subr only, so (map :who rows) gave (() ()) and (map 5 xs) a silent
+;; list of (). They now call through VM::call_value.
+(let ((rows (list {:who "ann" :n 3} {:who "bob"})))
+  (assert-equal "map with a keyword" '("ann" "bob") (map :who rows))
+  (assert-equal "map with a keyword: a missing key is #f" '(3 #f) (map :n rows))
+  (assert-equal "apply with a keyword" "ann" (apply :who (list (car rows))))
+  (assert-equal "apply with a keyword and a default" 0 (apply :n (list (car (cdr rows)) 0)))
+  (assert-equal "filter with a keyword" 1 (length (filter :n rows)))
+  (assert-equal "vector-map with a keyword" (vector "ann" "bob") (vector-map :who (list->vector rows))))
+(assert-equal "map with a map" '(1 2) (map {:a 1 :b 2} '(:a :b)))
+(assert-equal "map with a vector" '(b c) (map (vector 'a 'b 'c) '(1 2)))
+(assert-true "map refuses a non-procedure" (fails? (lambda () (map 5 '(1 2)))))
+(assert-true "for-each refuses a non-procedure" (fails? (lambda () (for-each "x" '(1)))))
+(assert-true "a keyword with no argument fails in tail position too"
+             (fails? (lambda () ((lambda () (:k))))))
+
 ;; 10. Arithmetic refuses non-numbers.
 ;;
 ;; as_real()'s fall-through used to turn anything that was not a number

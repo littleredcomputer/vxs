@@ -906,51 +906,14 @@ restart:
           frame = &f.frames.back();
           ip = frame->ip;
           chunk = frame->closure->chunk.get();
-        } else if (callee.is_keyword()) {
-          // Keyword as procedure: (:key map [default])
+        } else if (is_accessor(callee)) {
+          // A keyword, map or vector as a procedure: see apply_accessor.
           if (argc < 1) {
             f.state = Fiber::State::Error;
-            f.error_message = "[VM Error] Keyword procedure requires at least 1 argument";
+            f.error_message = "[VM Error] " + std::string(accessor_kind(callee)) + " procedure requires at least 1 argument";
             return StepResult::Error;
           }
-          Value target = f.stack[f.stack.size() - argc];
-          Value def_val = argc > 1 ? f.stack[f.stack.size() - argc + 1] : map_missing();
-          Value res = def_val;
-          if (Heap::is_map(target)) {
-            res = target.as_ptr<ObjMap>()->get(callee, def_val);
-          }
-          f.stack.resize(f.stack.size() - argc - 1);
-          f.push(res);
-        } else if (Heap::is_map(callee)) {
-          // Map as procedure: (map key [default])
-          if (argc < 1) {
-            f.state = Fiber::State::Error;
-            f.error_message = "[VM Error] Map procedure requires at least 1 argument";
-            return StepResult::Error;
-          }
-          ObjMap *m = callee.as_ptr<ObjMap>();
-          Value key = f.stack[f.stack.size() - argc];
-          Value def_val = argc > 1 ? f.stack[f.stack.size() - argc + 1] : map_missing();
-          Value res = m->get(key, def_val);
-          f.stack.resize(f.stack.size() - argc - 1);
-          f.push(res);
-        } else if (Heap::is_vector(callee)) {
-          // Vector as procedure: (vector index [default])
-          if (argc < 1) {
-            f.state = Fiber::State::Error;
-            f.error_message = "[VM Error] Vector procedure requires at least 1 argument";
-            return StepResult::Error;
-          }
-          ObjVector *v = callee.as_ptr<ObjVector>();
-          Value ix_val = f.stack[f.stack.size() - argc];
-          Value def_val = argc > 1 ? f.stack[f.stack.size() - argc + 1] : map_missing();
-          Value res = def_val;
-          if (ix_val.is_int()) {
-            int32_t ix = ix_val.as_int();
-            if (ix >= 0 && static_cast<uint32_t>(ix) < v->size) {
-              res = v->get(static_cast<uint32_t>(ix));
-            }
-          }
+          Value res = apply_accessor(callee, argc, &f.stack[f.stack.size() - argc]);
           f.stack.resize(f.stack.size() - argc - 1);
           f.push(res);
         } else {
@@ -1042,31 +1005,13 @@ restart:
           frame->ip = closure->chunk->code.data();
           ip = frame->ip;
           chunk = frame->closure->chunk.get();
-        } else if (callee.is_keyword()) {
-          Value target = f.stack[f.stack.size() - argc];
-          Value def_val = argc > 1 ? f.stack[f.stack.size() - argc + 1] : map_missing();
-          Value res = def_val;
-          if (Heap::is_map(target)) {
-            res = target.as_ptr<ObjMap>()->get(callee, def_val);
+        } else if (is_accessor(callee)) {
+          if (argc < 1) {
+            f.state = Fiber::State::Error;
+            f.error_message = "[VM Error] " + std::string(accessor_kind(callee)) + " procedure requires at least 1 argument";
+            return StepResult::Error;
           }
-          if (!return_tail_val(res)) return StepResult::Completed;
-        } else if (Heap::is_map(callee)) {
-          ObjMap *m = callee.as_ptr<ObjMap>();
-          Value key = f.stack[f.stack.size() - argc];
-          Value def_val = argc > 1 ? f.stack[f.stack.size() - argc + 1] : map_missing();
-          Value res = m->get(key, def_val);
-          if (!return_tail_val(res)) return StepResult::Completed;
-        } else if (Heap::is_vector(callee)) {
-          ObjVector *v = callee.as_ptr<ObjVector>();
-          Value ix_val = f.stack[f.stack.size() - argc];
-          Value def_val = argc > 1 ? f.stack[f.stack.size() - argc + 1] : map_missing();
-          Value res = def_val;
-          if (ix_val.is_int()) {
-            int32_t ix = ix_val.as_int();
-            if (ix >= 0 && static_cast<uint32_t>(ix) < v->size) {
-              res = v->get(static_cast<uint32_t>(ix));
-            }
-          }
+          Value res = apply_accessor(callee, argc, &f.stack[f.stack.size() - argc]);
           if (!return_tail_val(res)) return StepResult::Completed;
         } else {
           f.state = Fiber::State::Error;
@@ -2413,21 +2358,7 @@ void VM::init_primitives() {
       flat_args.push_back(Heap::car(lst));
       lst = Heap::cdr(lst);
     }
-    if (Heap::is_subr(fn)) {
-      ObjSubr *subr = fn.as_ptr<ObjSubr>();
-      uint32_t n = static_cast<uint32_t>(flat_args.size());
-      if (n < subr->min_args || n > subr->max_args) {
-        vm.current_fiber->state = Fiber::State::Error;
-        vm.current_fiber->error_message =
-            "[VM Error] " + std::string(subr->name) + ": wrong number of arguments";
-        return Value::unspecified();
-      }
-      return vm.call_subr(subr, n, flat_args.data());
-    }
-    if (Heap::is_closure(fn)) {
-      return vm.call_closure(fn.as_ptr<ObjClosure>(), flat_args);
-    }
-    return Value::unspecified();
+    return vm.call_value(fn, static_cast<uint32_t>(flat_args.size()), flat_args.data());
   };
   def_global("apply", heap.make_subr("apply", subr_apply, 2, UINT32_MAX));
 
@@ -2446,11 +2377,7 @@ void VM::init_primitives() {
     Value consumer = args[1];
     Value result = Value::unspecified();
     vm.push_temp_root(&result);
-    if (Heap::is_subr(producer)) {
-      result = vm.call_subr(producer.as_ptr<ObjSubr>(), 0, nullptr);
-    } else if (Heap::is_closure(producer)) {
-      result = vm.call_closure(producer.as_ptr<ObjClosure>(), {});
-    }
+    result = vm.call_value(producer, 0, nullptr);
     std::vector<Value> consumer_args;
     if (Heap::is_multivalue(result)) {
       ObjVector *ov = result.as_ptr<ObjVector>();
@@ -2470,10 +2397,7 @@ void VM::init_primitives() {
       }
       return vm.call_subr(subr, n, consumer_args.data());
     }
-    if (Heap::is_closure(consumer)) {
-      return vm.call_closure(consumer.as_ptr<ObjClosure>(), consumer_args);
-    }
-    return Value::unspecified();
+    return vm.call_value(consumer, static_cast<uint32_t>(consumer_args.size()), consumer_args.data());
   };
   def_global("call-with-values", heap.make_subr("call-with-values", subr_call_with_values, 2, 2));
 
@@ -2502,11 +2426,7 @@ void VM::init_primitives() {
       while (Heap::is_cons(cur)) {
         Value elem = Heap::car(cur);
         out = Value::nil();
-        if (Heap::is_subr(fn)) {
-          out = vm.call_subr(fn.as_ptr<ObjSubr>(), 1, &elem);
-        } else if (Heap::is_closure(fn)) {
-          out = vm.call_closure(fn.as_ptr<ObjClosure>(), {elem});
-        }
+        out = vm.call_value(fn, 1, &elem);
         res = vm.heap.cons(out, res);
         cur = Heap::cdr(cur);
       }
@@ -2541,11 +2461,7 @@ void VM::init_primitives() {
       // Rooted for the same reason as the two-argument path above.
       Value out = Value::nil();
       vm.push_temp_root(&out);
-      if (Heap::is_subr(fn)) {
-        out = vm.call_subr(fn.as_ptr<ObjSubr>(), static_cast<uint32_t>(step_args.size()), step_args.data());
-      } else if (Heap::is_closure(fn)) {
-        out = vm.call_closure(fn.as_ptr<ObjClosure>(), step_args);
-      }
+      out = vm.call_value(fn, static_cast<uint32_t>(step_args.size()), step_args.data());
       res = vm.heap.cons(out, res);
       vm.pop_temp_root();   // out
     }
@@ -2571,11 +2487,7 @@ void VM::init_primitives() {
       Value cur = args[1];
       while (Heap::is_cons(cur)) {
         Value elem = Heap::car(cur);
-        if (Heap::is_subr(fn)) {
-          vm.call_subr(fn.as_ptr<ObjSubr>(), 1, &elem);
-        } else if (Heap::is_closure(fn)) {
-          vm.call_closure(fn.as_ptr<ObjClosure>(), {elem});
-        }
+        vm.call_value(fn, 1, &elem);
         cur = Heap::cdr(cur);
       }
       // A proper list's walk always ends at nil; anything else (a vector,
@@ -2609,11 +2521,7 @@ void VM::init_primitives() {
         step_args.push_back(Heap::car(lists[i]));
         lists[i] = Heap::cdr(lists[i]);
       }
-      if (Heap::is_subr(fn)) {
-        vm.call_subr(fn.as_ptr<ObjSubr>(), static_cast<uint32_t>(step_args.size()), step_args.data());
-      } else if (Heap::is_closure(fn)) {
-        vm.call_closure(fn.as_ptr<ObjClosure>(), step_args);
-      }
+      vm.call_value(fn, static_cast<uint32_t>(step_args.size()), step_args.data());
     }
     return Value::unspecified();
   };
@@ -2667,11 +2575,7 @@ void VM::init_primitives() {
     while (Heap::is_cons(cur)) {
       Value elem = Heap::car(cur);
       Value match = Value::boolean_false();
-      if (Heap::is_subr(fn)) {
-        match = vm.call_subr(fn.as_ptr<ObjSubr>(), 1, &elem);
-      } else if (Heap::is_closure(fn)) {
-        match = vm.call_closure(fn.as_ptr<ObjClosure>(), {elem});
-      }
+      match = vm.call_value(fn, 1, &elem);
       if (match.is_bool() ? match.as_bool() : !match.is_nil()) {
         results.push_back(elem);
       }
@@ -5412,11 +5316,7 @@ void VM::init_primitives() {
     std::vector<Value> step_args(argc - 1);
     for (uint32_t i = 0; i < len; ++i) {
       for (uint32_t k = 1; k < argc; ++k) step_args[k - 1] = args[k].as_ptr<ObjVector>()->get(i);
-      if (Heap::is_subr(fn)) {
-        vm.call_subr(fn.as_ptr<ObjSubr>(), static_cast<uint32_t>(step_args.size()), step_args.data());
-      } else if (Heap::is_closure(fn)) {
-        vm.call_closure(fn.as_ptr<ObjClosure>(), step_args);
-      }
+      vm.call_value(fn, static_cast<uint32_t>(step_args.size()), step_args.data());
     }
     return Value::unspecified();
   };
@@ -5444,11 +5344,7 @@ void VM::init_primitives() {
     for (uint32_t i = 0; i < len; ++i) {
       for (uint32_t k = 1; k < argc; ++k) step_args[k - 1] = args[k].as_ptr<ObjVector>()->get(i);
       Value res = Value::unspecified();
-      if (Heap::is_subr(fn)) {
-        res = vm.call_subr(fn.as_ptr<ObjSubr>(), static_cast<uint32_t>(step_args.size()), step_args.data());
-      } else if (Heap::is_closure(fn)) {
-        res = vm.call_closure(fn.as_ptr<ObjClosure>(), step_args);
-      }
+      res = vm.call_value(fn, static_cast<uint32_t>(step_args.size()), step_args.data());
       ov->set(i, res);
     }
     vm.pop_temp_root();
@@ -5470,11 +5366,7 @@ void VM::init_primitives() {
     std::vector<Value> step_args(argc - 1);
     for (uint32_t i = 0; i < len; ++i) {
       for (uint32_t k = 1; k < argc; ++k) step_args[k - 1] = Value::from_char(args[k].as_ptr<ObjString>()->chars[i]);
-      if (Heap::is_subr(fn)) {
-        vm.call_subr(fn.as_ptr<ObjSubr>(), static_cast<uint32_t>(step_args.size()), step_args.data());
-      } else if (Heap::is_closure(fn)) {
-        vm.call_closure(fn.as_ptr<ObjClosure>(), step_args);
-      }
+      vm.call_value(fn, static_cast<uint32_t>(step_args.size()), step_args.data());
     }
     return Value::unspecified();
   };
@@ -5501,11 +5393,7 @@ void VM::init_primitives() {
     for (uint32_t i = 0; i < len; ++i) {
       for (uint32_t k = 1; k < argc; ++k) step_args[k - 1] = Value::from_char(args[k].as_ptr<ObjString>()->chars[i]);
       Value res = Value::unspecified();
-      if (Heap::is_subr(fn)) {
-        res = vm.call_subr(fn.as_ptr<ObjSubr>(), static_cast<uint32_t>(step_args.size()), step_args.data());
-      } else if (Heap::is_closure(fn)) {
-        res = vm.call_closure(fn.as_ptr<ObjClosure>(), step_args);
-      }
+      res = vm.call_value(fn, static_cast<uint32_t>(step_args.size()), step_args.data());
       if (res.is_char()) result += res.as_char();
     }
     return vm.heap.make_string(result);

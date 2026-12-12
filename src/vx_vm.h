@@ -766,6 +766,65 @@ struct VM {
     return scratch.result;
   }
 
+  // A keyword, a map or a vector applied as a procedure:
+  //   (:k m [default])   m's value at :k; default (else #f) if m is no map
+  //   (m k [default])    m's value at k
+  //   (v i [default])    v's element i; default (else #f) out of range
+  // The CALL and TAILCALL instructions and call_value all apply them here,
+  // so the rule has one home. The caller checks argc >= 1.
+  static bool is_accessor(Value v) {
+    return v.is_keyword() || Heap::is_map(v) || Heap::is_vector(v);
+  }
+
+  static const char *accessor_kind(Value v) {
+    return v.is_keyword() ? "Keyword" : Heap::is_map(v) ? "Map" : "Vector";
+  }
+
+  static Value apply_accessor(Value callee, uint32_t argc, const Value *args) {
+    Value def_val = argc > 1 ? args[1] : map_missing();
+    if (callee.is_keyword()) {
+      return Heap::is_map(args[0]) ? args[0].as_ptr<ObjMap>()->get(callee, def_val) : def_val;
+    }
+    if (Heap::is_map(callee)) {
+      return callee.as_ptr<ObjMap>()->get(args[0], def_val);
+    }
+    ObjVector *v = callee.as_ptr<ObjVector>();
+    if (args[0].is_int()) {
+      int32_t ix = args[0].as_int();
+      if (ix >= 0 && static_cast<uint32_t>(ix) < v->size) return v->get(static_cast<uint32_t>(ix));
+    }
+    return def_val;
+  }
+
+  // Applies anything that the CALL instruction applies: a closure, a subr,
+  // or an accessor (above). The higher-order subrs (apply, map, for-each,
+  // filter, the vector and string ones, call-with-values) call through
+  // here. Each used to test for a subr and a closure only, so (map :k ms)
+  // gave a list of () where (:k m) works, and a non-procedure gave a
+  // silent nil. Now an accessor works and a non-procedure is an error.
+  Value call_value(Value fn, uint32_t argc, Value *args) {
+    if (Heap::is_closure(fn)) {
+      return call_closure(fn.as_ptr<ObjClosure>(), std::vector<Value>(args, args + argc));
+    }
+    std::string error;
+    if (Heap::is_subr(fn)) {
+      ObjSubr *subr = fn.as_ptr<ObjSubr>();
+      if (argc >= subr->min_args && argc <= subr->max_args) return call_subr(subr, argc, args);
+      error = std::string(subr->name) + ": wrong number of arguments";
+    } else if (is_accessor(fn)) {
+      if (argc >= 1) return apply_accessor(fn, argc, args);
+      error = std::string(accessor_kind(fn)) + " procedure requires at least 1 argument";
+    } else {
+      error = "Attempted to call non-procedure: " + format_value(fn);
+    }
+    last_error = error;
+    if (current_fiber) {
+      current_fiber->state = Fiber::State::Error;
+      current_fiber->error_message = "[VM Error] " + error;
+    }
+    return Value::unspecified();
+  }
+
 private:
   // Pushes closure + args (handling the variadic rest-list) onto f and
   // opens its call frame — the part call_closure's two paths share.
