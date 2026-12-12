@@ -933,20 +933,22 @@ private:
               body = Heap::cdr(Heap::cdr(body));
             }
 
-            if (!recipient.is_nil()) {
+            bool is_else = test.is_symbol() && test.as_symbol_id() == vm.sym.s_else;
+            if (!recipient.is_nil() || (body.is_nil() && !is_else)) {
               // The test's value is needed twice, so bind it once — and
               // gensym the name, since the recipient may close over
-              // anything the user has in scope.
+              // anything the user has in scope. A clause (test) with no
+              // body returns the test's value (R4RS 4.2.1).
               Value t = sym(vm.intern("$test__" +
                                       std::to_string(vm.next_gensym_id++)));
               current = list(sym(vm.sym.s_let),
                              list(list(t, test)),
                              list(sym(vm.sym.s_if), t,
-                                  list(recipient, t),
+                                  recipient.is_nil() ? t : list(recipient, t),
                                   current));
             } else {
               Value body_seq = call_form(sym(vm.sym.s_begin), body);
-              if (test.is_symbol() && test.as_symbol_id() == vm.sym.s_else) {
+              if (is_else) {
                 current = body_seq;
               } else {
                 current = list(sym(vm.sym.s_if), test, body_seq, current);

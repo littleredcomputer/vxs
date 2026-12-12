@@ -167,6 +167,13 @@
               '(104 99)
               (let ((t 99)) (list (cond (5 => (lambda (x) (+ x t)))) t)))
 
+;; A clause with a test and no body returns the test's value (R4RS 4.2.1).
+(assert-equal "cond (test) returns the test's value" '(2 . 3)
+              (cond (#f 1) ((assv 2 '((2 . 3)))) (else 9)))
+(define cond-calls 0)
+(assert-equal "cond (test) evaluates its test once" '(7 1)
+              (let ((v (cond ((begin (set! cond-calls (+ cond-calls 1)) 7)) (else 9)))) (list v cond-calls)))
+
 ;; Nesting the same form must not collide with itself either.
 (assert-equal "nested case" 'inner (case 1 ((1) (case 2 ((2) 'inner)))))
 (assert-equal "nested or"   5      (or #f (or #f 5)))
