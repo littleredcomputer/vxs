@@ -42,6 +42,13 @@ struct UpvalueDesc {
 // compilation pass of its own, so without this, reading back a [...] a
 // program itself just wrote would silently hand back a (vector ...) list
 // instead of a real vector.
+// Is form a (%bracket-vector ...) or (%brace-map ...) call form?
+inline bool quote_is_literal_form(VM &vm, Value form) {
+  if (!Heap::is_cons(form) || !Heap::car(form).is_symbol()) return false;
+  const std::string &sym = vm.get_symbol_name(Heap::car(form).as_symbol_id());
+  return sym == "%bracket-vector" || sym == "%brace-map";
+}
+
 inline Value quote_materialize(VM &vm, Value form) {
   if (Heap::is_vector(form)) {
     ObjVector *vec = form.as_ptr<ObjVector>();
@@ -89,8 +96,19 @@ inline Value quote_materialize(VM &vm, Value form) {
         return vm.heap.make_map(entries);
       }
     }
-    return vm.heap.cons(quote_materialize(vm, head),
-                        quote_materialize(vm, Heap::cdr(form)));
+    // A plain list. Walk its spine in a loop: a recursion on the cdr took a
+    // C++ frame per element, and the WASM stack (64 KB) overflowed on a few
+    // hundred. A cdr that is itself a literal form is a dotted tail, as in
+    // (a . [1 2]), and is materialized as one.
+    std::vector<Value> elems;
+    Value cur = form;
+    do {
+      elems.push_back(quote_materialize(vm, Heap::car(cur)));
+      cur = Heap::cdr(cur);
+    } while (Heap::is_cons(cur) && !quote_is_literal_form(vm, cur));
+    Value list = quote_materialize(vm, cur);
+    for (auto it = elems.rbegin(); it != elems.rend(); ++it) list = vm.heap.cons(*it, list);
+    return list;
   }
   return form;
 }

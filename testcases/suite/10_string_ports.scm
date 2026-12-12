@@ -141,4 +141,25 @@
 (assert-equal "flush-output-port leaves buffered content alone"
               "before/after" (get-output-string fp))
 
+;; --- read: a long list does not cost a stack frame per element ----------
+;; quote_materialize, which read applies to each datum, copied a list by
+;; recursing on its cdr: one C++ frame per element. The WASM stack (64 KB)
+;; overflowed on a few hundred elements; this list needs far more than the
+;; native 8 MB stack under the old recursion.
+(define long-list-text
+  (let ((out (open-output-string)))
+    (write-char #\( out)
+    (do ((i 0 (+ i 1))) ((= i 200000)) (display i out) (write-char #\space out))
+    (write-char #\) out)
+    (get-output-string out)))
+(define long-list (read (open-input-string long-list-text)))
+(assert-equal "read gives back a 200,000-element list" 200000 (length long-list))
+(assert-equal "with its last element in place" 199999 (list-ref long-list 199999))
+;; Release both, so that later layers under --gc-stress do not mark 200,000 cells per collection.
+(set! long-list #f)
+(set! long-list-text #f)
+;; A dotted tail that is a vector or a map literal is materialized as one.
+(assert-true "a dotted vector tail is a vector" (vector? (cdr (read (open-input-string "(a . [1 2])")))))
+(assert-equal "and the list before it is kept" '(a b) (let ((x (read (open-input-string "(a b . [1])")))) (list (car x) (cadr x))))
+
 (suite-summary)
