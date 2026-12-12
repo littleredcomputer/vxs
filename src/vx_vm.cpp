@@ -1832,8 +1832,18 @@ static std::unique_ptr<std::ifstream> open_input_with_fallback(const std::string
 // Builtin primitive registration
 // lib/*.scm compiled into the binary. Looked up by BASENAME so that
 // (load "lib/wgsl.scm"), (load "wgsl.scm") and a bare name all resolve to
-// the same entry — the browser has no directories to be relative to.
+// the same entry — the browser has no directories to be relative to. A
+// file in a subdirectory of lib/ is embedded by its path inside lib/
+// ("shapes/cube.scm"), so a path that reaches through lib/ tries that name
+// first.
 static const char *embedded_lib_source(const std::string &path) {
+  size_t lib = path.rfind("lib/");
+  if (lib != std::string::npos) {
+    std::string rel = path.substr(lib + 4);
+    for (int i = 0; i < VX_EMBEDDED_LIB_COUNT; ++i) {
+      if (rel == VX_EMBEDDED_LIBS[i].name) return VX_EMBEDDED_LIBS[i].source;
+    }
+  }
   size_t slash = path.find_last_of('/');
   std::string base = (slash == std::string::npos) ? path : path.substr(slash + 1);
   for (int i = 0; i < VX_EMBEDDED_LIB_COUNT; ++i) {

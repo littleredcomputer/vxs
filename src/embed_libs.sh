@@ -1,6 +1,6 @@
 #!/bin/sh
-# Generates src/vx_embedded_libs.h — every lib/*.scm as a name -> source
-# table compiled into the binary.
+# Generates src/vx_embedded_libs.h — every lib/*.scm and lib/*/*.scm as a
+# name -> source table compiled into the binary.
 #
 # The prelude taught this lesson once already: the wasm build has no
 # filesystem, so `load` cannot reach lib/*.scm, and the browser is exactly
@@ -34,6 +34,16 @@ printf 'inline constexpr EmbeddedLib VX_EMBEDDED_LIBS[] = {\n'
 for f in "$LIBDIR"/*.scm "$LIBDIR"/*.wgsl; do
   [ -e "$f" ] || continue
   name=$(basename "$f")
+  printf '  { "%s", R"VXSCM(\n' "$name"
+  cat "$f"
+  printf ')VXSCM" },\n'
+done
+
+# A subdirectory is a namespace: lib/shapes/cube.scm is "shapes/cube.scm", so
+# a library's generic file names cannot collide with another's.
+for f in "$LIBDIR"/*/*.scm; do
+  [ -e "$f" ] || continue
+  name="$(basename "$(dirname "$f")")/$(basename "$f")"
   printf '  { "%s", R"VXSCM(\n' "$name"
   cat "$f"
   printf ')VXSCM" },\n'

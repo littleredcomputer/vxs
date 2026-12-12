@@ -72,10 +72,10 @@ endif
 # the table is evaluated until something loads it — only prelude.scm runs
 # at startup — so a library costs nothing until it is used. Kept as real
 # Scheme on disk so it can be edited and diffed, not as escaped C++.
-SCHEME_LIBS := $(wildcard ../lib/*.scm) $(wildcard ../lib/*.wgsl)
+SCHEME_LIBS := $(wildcard ../lib/*.scm) $(wildcard ../lib/*.wgsl) $(wildcard ../lib/*/*.scm)
 
 vx_embedded_libs.h: $(SCHEME_LIBS) embed_libs.sh
-	@echo "=== EMBEDDING lib/*.scm ==="
+	@echo "=== EMBEDDING lib/*.scm and lib/*/*.scm ==="
 	$(Q)./embed_libs.sh ../lib > $@
 
 vx-scheme: vx_vm.cpp main.cpp vx_value.h vx_heap.h vx_vm.h vx_reader.h vx_compiler.h vx_embedded_libs.h
