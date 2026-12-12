@@ -234,6 +234,23 @@
                          (stage (uses-dirichlet
                                  (bytes-view (make-bytes 24) :f64))))))
 
+;;--- a buffer's device type, from its view -------------------------------
+;; The export says each buffer's type, so a reader never assumes one. f64
+;; data is f32 on the device; a :u32 view stays an exact integer there,
+;; which is what an index past 2^24 needs.
+(assert-equal "the export types an f64 buffer as f32"
+              '((xs :f32)) (:buffers (staged-export st)))
+
+(define-gen (reads-an-offset offs) (at :x (normal (view-ref offs 0) 1.0)))
+(assert-equal "the export types a u32 buffer as u32"
+              '((offs :u32))
+              (:buffers (staged-export
+                         (stage (reads-an-offset (bytes-view (make-bytes 8) :u32))))))
+(assert-true "an i32 buffer is refused by name, not wrapped into a u32"
+             (refused? (lambda ()
+                         (staged-export
+                          (stage (reads-an-offset (bytes-view (make-bytes 8) :i32)))))))
+
 ;; Exponential is the counter-case, and the pair is the point: both are
 ;; families a model may name on the fiber path, and only one of them can
 ;; go to a device. That boundary is lib/stat.wgsl's, not a limit here —

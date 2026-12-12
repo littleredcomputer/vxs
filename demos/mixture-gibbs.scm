@@ -48,7 +48,7 @@
         (view-set! ys i (random-normal r (list-ref TRUE-MU c) SIGMA))
         (loop (+ i 1)))))
 
-;;--- the model, as garyo will read it -----------------------------------
+;;--- the model, as a device compiler will read it -----------------------
 
 (define-gen (mixture zs sigma n k)
   (let ((m (at :mu (batch-i k (c) (normal 0.0 10.0)))))
@@ -137,7 +137,7 @@
 (newline)
 (display "true,      sorted: ") (write TRUE-MU) (newline)
 
-;;--- hand the final state to garyo --------------------------------------
+;;--- hand the final state to an outside reader --------------------------
 ;; The whole point of the boundary being text: the model and the state it
 ;; reached go out as one string each, and a reader outside this VM scores
 ;; them. If the two numbers differ, one of us read the IR wrong.

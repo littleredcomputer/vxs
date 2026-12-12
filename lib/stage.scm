@@ -41,6 +41,9 @@
 ;;           | (sum-over n idx term)
 ;;           | (scan-over n idx ((name init step) ...) term)
 ;;
+;;   staged-export prints each buffer as (name type), type :f32 or :u32,
+;;   from its view's element type; see export-buffer.
+;;
 ;;   dist    = (family expr ...)              ; normal, uniform, flip
 ;;
 ;;   expr    = <number>
@@ -532,10 +535,24 @@
 ;; Duals are collected from the LOWERED terms, so the logpdf a score resolves
 ;; to is found by the same walk as any other call. That is the whole reason
 ;; the lowering comes first.
+;; A buffer is exported with its DEVICE type, read from the view that holds
+;; it: (xs :f32), (doc-off :u32). One format, with no default for a reader
+;; to know, the way a dual's parameters each carry a type. A float view is
+;; narrowed to f32, as every float is on the device; a :u32 view holds
+;; indices or counts and stays an exact integer there, which f32 is not
+;; past 2^24. Any other view is refused by name rather than misread: an
+;; :i32 could hold a negative that a u32 binding would wrap.
+(define (export-buffer b)
+  (let ((type (view-type (cdr b))))
+    (cond ((or (eq? type :f64) (eq? type :f32)) (list (car b) :f32))
+          ((eq? type :u32) (list (car b) :u32))
+          (else (error 'stage "a buffer's view must be :f64, :f32 or :u32"
+                       (car b) type)))))
+
 (define (staged-export st)
   (let ((terms (map export-term (:terms st))))
     {:choices (:choices st)
-     :buffers (map car (:buffers st))
+     :buffers (map export-buffer (:buffers st))
      :duals   (staged-duals terms)
      :terms   terms}))
 
