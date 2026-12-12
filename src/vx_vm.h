@@ -1120,4 +1120,96 @@ private:
   void init_primitives();
 };
 
+// Small integers arrive as ints and everything else as doubles, so a
+// primitive that wants a number has to ask which — the same two-line dance
+// view-set! does.
+inline double vxs_as_num(Value v) {
+  return v.is_int() ? static_cast<double>(v.as_int()) : v.as_real();
+}
+
+// A contract violation reported the way car reports one — fiber error
+// state, not raise_contract — so every violation behaves alike whichever
+// procedure notices it. See MANUAL section 6 on the two mechanisms.
+inline void vxs_fail(VM &vm, const std::string &msg) {
+  if (vm.current_fiber) {
+    vm.current_fiber->state = Fiber::State::Error;
+    vm.current_fiber->error_message = "[VM Error] " + msg;
+  }
+}
+
+// NUMERIC ARGUMENTS. A primitive that unboxes a number goes through one of
+// the helpers below, never through as_real()/as_int() on a value it has not
+// checked. Two reasons:
+//
+//   - A non-number must be a contract violation. as_real() used to fall
+//     through to 0.0 and as_int() to 0, so (list-ref xs 'k) was the first
+//     element and (canvas-fill-rect "x" ...) drew at the origin.
+//   - These are the places that learn new representations. When bignums
+//     and rationals pass is_number(), every primitive that reads its
+//     numbers here handles them; one that unboxes by hand would see a
+//     pointer.
+//
+// Three kinds: a REAL (any number), an INDEX (a number with an integral,
+// finite value: not strictly exact, because (/ 4 2) is inexact here and
+// (substring s 0 (/ n 2)) is a reasonable thing to write), and a COUNT (an
+// index that is non-negative and below 2^32, so every cast a caller makes
+// to long, size_t or uint32_t is exact).
+//
+// Each kind has two reporters, because a subr uses ONE error mechanism for
+// all its contracts (MANUAL section 6): vxs_*_arg records the violation in
+// the fiber and returns false, and the caller returns Value::unspecified();
+// vxs_*_or_raise raises, for the subrs whose other contracts raise.
+enum class NumArg { Real, Index, Count };
+
+inline bool vxs_check_num(VM &vm, Value v, const char *who, NumArg kind,
+                                 double &out, std::string &why) {
+  if (!v.is_number()) {
+    why = std::string(who) + ": contract violation, expected " +
+          (kind == NumArg::Real ? "a number" : "an integer") + ", got " + vm.format_value(v);
+    return false;
+  }
+  out = vxs_as_num(v);
+  if (kind == NumArg::Real) return true;
+  if (!std::isfinite(out) || out != std::floor(out)) {
+    why = std::string(who) + ": expected a whole number, got " + vm.format_value(v);
+    return false;
+  }
+  if (kind == NumArg::Count && (out < 0.0 || out > 4294967295.0)) {
+    why = std::string(who) + ": expected a non-negative integer below 2^32, got " +
+          vm.format_value(v);
+    return false;
+  }
+  return true;
+}
+
+inline bool vxs_num_arg(VM &vm, Value v, const char *who, NumArg kind, double &out) {
+  std::string why;
+  if (vxs_check_num(vm, v, who, kind, out, why)) return true;
+  vxs_fail(vm, why);
+  return false;
+}
+
+inline double vxs_num_or_raise(VM &vm, Value v, const char *who, NumArg kind) {
+  std::string why;
+  double out = 0.0;
+  if (!vxs_check_num(vm, v, who, kind, out, why)) vm.raise_contract(why);
+  return out;
+}
+
+inline bool vxs_real_arg(VM &vm, Value v, const char *who, double &out) {
+  return vxs_num_arg(vm, v, who, NumArg::Real, out);
+}
+inline bool vxs_index_arg(VM &vm, Value v, const char *who, double &out) {
+  return vxs_num_arg(vm, v, who, NumArg::Index, out);
+}
+inline bool vxs_count_arg(VM &vm, Value v, const char *who, double &out) {
+  return vxs_num_arg(vm, v, who, NumArg::Count, out);
+}
+inline double vxs_real_or_raise(VM &vm, Value v, const char *who) {
+  return vxs_num_or_raise(vm, v, who, NumArg::Real);
+}
+inline double vxs_count_or_raise(VM &vm, Value v, const char *who) {
+  return vxs_num_or_raise(vm, v, who, NumArg::Count);
+}
+
 } // namespace vxs

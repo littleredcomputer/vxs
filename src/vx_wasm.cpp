@@ -19,6 +19,17 @@
 
 namespace vxs {
 
+// The canvas primitives used to read every argument with as_real(), so a
+// string or a typo'd symbol drew at 0 (or in black) without a word. Now
+// each argument is a checked real; an absent optional keeps its default.
+static bool canvas_reals(VM &vm, const char *who, uint32_t argc, Value *args,
+                         uint32_t from, double *out, uint32_t n) {
+  for (uint32_t i = from; i < argc && i - from < n; ++i) {
+    if (!vxs_real_arg(vm, args[i], who, out[i - from])) return false;
+  }
+  return true;
+}
+
 // Global VM instance for WebAssembly
 static std::unique_ptr<VM> g_vm;
 
@@ -1407,12 +1418,11 @@ static void register_wasm_primitives(VM &vm) {
     }
     ObjHandle *sh = args[1].as_ptr<ObjHandle>();
     if (sh->released) vm.raise_contract("gpu-run-kernel!: shader handle was released");
-    if (!args[2].is_int() && !args[2].is_double()) {
+    if (!args[2].is_number()) {
       vm.raise_contract("gpu-run-kernel!: expected a number for time, got " +
                         vm.format_value(args[2]));
     }
-    double t = args[2].is_int() ? static_cast<double>(args[2].as_int())
-                                : args[2].as_double();
+    double t = vxs_as_num(args[2]);
     std::string canvas_id = (argc > 3 && Heap::is_string(args[3]))
         ? std::string(args[3].as_ptr<ObjString>()->view())
         : std::string("gpu-canvas");
@@ -1473,12 +1483,11 @@ static void register_wasm_primitives(VM &vm) {
     if (instances < 0) {
       vm.raise_contract("gpu-draw-instances!: instance count cannot be negative");
     }
-    if (!args[4].is_int() && !args[4].is_double()) {
+    if (!args[4].is_number()) {
       vm.raise_contract("gpu-draw-instances!: expected a number for time, got " +
                         vm.format_value(args[4]));
     }
-    double t = args[4].is_int() ? static_cast<double>(args[4].as_int())
-                                : args[4].as_double();
+    double t = vxs_as_num(args[4]);
     if (!Heap::is_vector(args[5]) ||
         args[5].as_ptr<ObjVector>()->size < 4) {
       vm.raise_contract("gpu-draw-instances!: expected a 4-element camera "
@@ -1489,11 +1498,11 @@ static void register_wasm_primitives(VM &vm) {
     double camv[4];
     for (int i = 0; i < 4; ++i) {
       Value cv = cam->get(static_cast<uint32_t>(i));
-      if (!cv.is_int() && !cv.is_double()) {
+      if (!cv.is_number()) {
         vm.raise_contract("gpu-draw-instances!: camera components must be "
                           "numbers, got " + vm.format_value(cv));
       }
-      camv[i] = cv.is_int() ? static_cast<double>(cv.as_int()) : cv.as_double();
+      camv[i] = vxs_as_num(cv);
     }
     std::string canvas_id = (argc > 6 && Heap::is_string(args[6]))
         ? std::string(args[6].as_ptr<ObjString>()->view())
@@ -1559,8 +1568,7 @@ static void register_wasm_primitives(VM &vm) {
       vm.raise_contract("gpu-wrangle!: expected an integer point count, got " +
                         vm.format_value(args[3]));
     }
-    double t = args[4].is_int() ? static_cast<double>(args[4].as_int())
-                                : args[4].as_double();
+    double t = vxs_real_or_raise(vm, args[4], "gpu-wrangle!");
     // The seed is an INTEGER all the way down now. It used to be carried
     // as a double and converted in the shader with u32(), which aliases
     // every value past 2^24 onto its neighbours — a counter-based RNG
@@ -1568,8 +1576,9 @@ static void register_wasm_primitives(VM &vm) {
     // is truncated rather than refused, so existing callers keep working.
     int seed = 0;
     if (argc > 5) {
+      // A non-number used to reach as_double() and abort the VM.
       seed = args[5].is_int() ? args[5].as_int()
-                              : static_cast<int>(args[5].as_double());
+                              : static_cast<int>(vxs_real_or_raise(vm, args[5], "gpu-wrangle!"));
     }
     // Optional parameter block: eight floats the caller owns and rewrites
     // in place between frames, so a live knob costs a 32-byte copy rather
@@ -1648,8 +1657,7 @@ static void register_wasm_primitives(VM &vm) {
       vm.raise_contract("gpu-draw-buffer!: expected an integer instance count, got " +
                         vm.format_value(args[3]));
     }
-    double t = args[4].is_int() ? static_cast<double>(args[4].as_int())
-                                : args[4].as_double();
+    double t = vxs_real_or_raise(vm, args[4], "gpu-draw-buffer!");
     if (!Heap::is_vector(args[5]) || args[5].as_ptr<ObjVector>()->size < 4) {
       vm.raise_contract("gpu-draw-buffer!: expected a 4-element camera vector "
                         "(yaw pitch distance fov), got " + vm.format_value(args[5]));
@@ -1658,11 +1666,11 @@ static void register_wasm_primitives(VM &vm) {
     double camv[4];
     for (int i = 0; i < 4; ++i) {
       Value cv = cam->get(static_cast<uint32_t>(i));
-      if (!cv.is_int() && !cv.is_double()) {
+      if (!cv.is_number()) {
         vm.raise_contract("gpu-draw-buffer!: camera components must be numbers, got " +
                           vm.format_value(cv));
       }
-      camv[i] = cv.is_int() ? static_cast<double>(cv.as_int()) : cv.as_double();
+      camv[i] = vxs_as_num(cv);
     }
     std::string canvas_id = (argc > 6 && Heap::is_string(args[6]))
         ? std::string(args[6].as_ptr<ObjString>()->view())
@@ -1731,8 +1739,7 @@ static void register_wasm_primitives(VM &vm) {
       vm.raise_contract("gpu-draw-geometry!: expected a non-negative instance count, got " +
                         vm.format_value(args[4]));
     }
-    double t = args[5].is_int() ? static_cast<double>(args[5].as_int())
-                                : args[5].as_double();
+    double t = vxs_real_or_raise(vm, args[5], "gpu-draw-geometry!");
     if (!Heap::is_vector(args[6]) || args[6].as_ptr<ObjVector>()->size < 4) {
       vm.raise_contract("gpu-draw-geometry!: expected a 4-element camera vector "
                         "(yaw pitch distance fov), got " + vm.format_value(args[6]));
@@ -1741,11 +1748,11 @@ static void register_wasm_primitives(VM &vm) {
     double camv[4];
     for (int i = 0; i < 4; ++i) {
       Value cv = cam->get(static_cast<uint32_t>(i));
-      if (!cv.is_int() && !cv.is_double()) {
+      if (!cv.is_number()) {
         vm.raise_contract("gpu-draw-geometry!: camera components must be numbers, got " +
                           vm.format_value(cv));
       }
-      camv[i] = cv.is_int() ? static_cast<double>(cv.as_int()) : cv.as_double();
+      camv[i] = vxs_as_num(cv);
     }
     std::string canvas_id = (argc > 7 && Heap::is_string(args[7]))
         ? std::string(args[7].as_ptr<ObjString>()->view())
@@ -1827,74 +1834,56 @@ static void register_wasm_primitives(VM &vm) {
   // browser, because waiting means "suspend and let the scheduler run",
   // not "spin".
   vm.def_global("sleep", vm.heap.make_subr("sleep", [](VM &vm, uint32_t, Value *args) -> Value {
-    double ms = args[0].is_int() ? static_cast<double>(args[0].as_int())
-                                 : args[0].as_real();
+    double ms;
+    if (!vxs_real_arg(vm, args[0], "sleep", ms)) return Value::unspecified();
     Value fut = vm.heap.make_external_future();
     uint32_t token = vm.register_external(fut);
     js_settle_after(static_cast<int>(token), ms);
     return fut;
   }, 1, 1));
 
-  auto subr_clear = [](VM &, uint32_t argc, Value *args) -> Value {
-    double r = argc > 0 ? args[0].as_real() : 0.0;
-    double g = argc > 1 ? args[1].as_real() : 0.0;
-    double b = argc > 2 ? args[2].as_real() : 0.0;
-    double a = argc > 3 ? args[3].as_real() : 1.0;
-    js_canvas_clear(r, g, b, a);
+  auto subr_clear = [](VM &vm, uint32_t argc, Value *args) -> Value {
+    double v[4] = {0.0, 0.0, 0.0, 1.0};   // r g b a
+    if (!canvas_reals(vm, "canvas-clear", argc, args, 0, v, 4)) return Value::unspecified();
+    js_canvas_clear(v[0], v[1], v[2], v[3]);
     return Value::unspecified();
   };
   vm.def_global("canvas-clear", vm.heap.make_subr("canvas-clear", subr_clear, 0, 4));
 
-  auto subr_fill_rect = [](VM &, uint32_t argc, Value *args) -> Value {
-    double x = args[0].as_real();
-    double y = args[1].as_real();
-    double w = args[2].as_real();
-    double h = args[3].as_real();
-    double r = argc > 4 ? args[4].as_real() : 1.0;
-    double g = argc > 5 ? args[5].as_real() : 1.0;
-    double b = argc > 6 ? args[6].as_real() : 1.0;
-    double a = argc > 7 ? args[7].as_real() : 1.0;
-    js_canvas_fill_rect(x, y, w, h, r, g, b, a);
+  auto subr_fill_rect = [](VM &vm, uint32_t argc, Value *args) -> Value {
+    double v[8] = {0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0};   // x y w h r g b a
+    if (!canvas_reals(vm, "canvas-fill-rect", argc, args, 0, v, 8)) return Value::unspecified();
+    js_canvas_fill_rect(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
     return Value::unspecified();
   };
   vm.def_global("canvas-fill-rect", vm.heap.make_subr("canvas-fill-rect", subr_fill_rect, 4, 8));
 
-  auto subr_draw_circle = [](VM &, uint32_t argc, Value *args) -> Value {
-    double x = args[0].as_real();
-    double y = args[1].as_real();
-    double rad = args[2].as_real();
-    double r = argc > 3 ? args[3].as_real() : 1.0;
-    double g = argc > 4 ? args[4].as_real() : 1.0;
-    double b = argc > 5 ? args[5].as_real() : 1.0;
-    double a = argc > 6 ? args[6].as_real() : 1.0;
-    js_canvas_draw_circle(x, y, rad, r, g, b, a);
+  auto subr_draw_circle = [](VM &vm, uint32_t argc, Value *args) -> Value {
+    double v[7] = {0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0};   // x y radius r g b a
+    if (!canvas_reals(vm, "canvas-draw-circle", argc, args, 0, v, 7)) return Value::unspecified();
+    js_canvas_draw_circle(v[0], v[1], v[2], v[3], v[4], v[5], v[6]);
     return Value::unspecified();
   };
   vm.def_global("canvas-draw-circle", vm.heap.make_subr("canvas-draw-circle", subr_draw_circle, 3, 7));
 
-  auto subr_draw_line = [](VM &, uint32_t argc, Value *args) -> Value {
-    double x1 = args[0].as_real();
-    double y1 = args[1].as_real();
-    double x2 = args[2].as_real();
-    double y2 = args[3].as_real();
-    double r = argc > 4 ? args[4].as_real() : 1.0;
-    double g = argc > 5 ? args[5].as_real() : 1.0;
-    double b = argc > 6 ? args[6].as_real() : 1.0;
-    double a = argc > 7 ? args[7].as_real() : 1.0;
-    js_canvas_draw_line(x1, y1, x2, y2, r, g, b, a);
+  auto subr_draw_line = [](VM &vm, uint32_t argc, Value *args) -> Value {
+    double v[8] = {0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0};   // x1 y1 x2 y2 r g b a
+    if (!canvas_reals(vm, "canvas-draw-line", argc, args, 0, v, 8)) return Value::unspecified();
+    js_canvas_draw_line(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
     return Value::unspecified();
   };
   vm.def_global("canvas-draw-line", vm.heap.make_subr("canvas-draw-line", subr_draw_line, 4, 8));
 
-  auto subr_draw_text = [](VM &, uint32_t argc, Value *args) -> Value {
-    std::string text = Heap::is_string(args[0]) ? std::string(args[0].as_ptr<ObjString>()->view()) : "";
-    double x = args[1].as_real();
-    double y = args[2].as_real();
-    double r = argc > 3 ? args[3].as_real() : 1.0;
-    double g = argc > 4 ? args[4].as_real() : 1.0;
-    double b = argc > 5 ? args[5].as_real() : 1.0;
-    double a = argc > 6 ? args[6].as_real() : 1.0;
-    js_canvas_draw_text(text.c_str(), x, y, r, g, b, a);
+  auto subr_draw_text = [](VM &vm, uint32_t argc, Value *args) -> Value {
+    if (!Heap::is_string(args[0])) {
+      vxs_fail(vm, "canvas-draw-text: contract violation, expected a string, got " +
+                       vm.format_value(args[0]));
+      return Value::unspecified();
+    }
+    std::string text(args[0].as_ptr<ObjString>()->view());
+    double v[6] = {0.0, 0.0, 1.0, 1.0, 1.0, 1.0};   // x y r g b a
+    if (!canvas_reals(vm, "canvas-draw-text", argc, args, 1, v, 6)) return Value::unspecified();
+    js_canvas_draw_text(text.c_str(), v[0], v[1], v[2], v[3], v[4], v[5]);
     return Value::unspecified();
   };
   vm.def_global("canvas-draw-text", vm.heap.make_subr("canvas-draw-text", subr_draw_text, 3, 7));

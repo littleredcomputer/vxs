@@ -234,8 +234,7 @@ std::string VM::format_value(Value v) const {
         long limit = 8;
         Value lv = get_global("*view-print-length*");
         if (lv.is_number()) {
-          limit = static_cast<long>(lv.is_int() ? static_cast<double>(lv.as_int())
-                                                : lv.as_real());
+          limit = static_cast<long>(vxs_as_num(lv));
           if (limit < 0) limit = 0;
         } else if (lv.is_false()) {
           limit = -1;                       // #f: show everything
@@ -1720,40 +1719,8 @@ static inline double vxs_view_load(ObjView *v, size_t i) {
   return 0.0;
 }
 
-// Small integers arrive as ints and everything else as doubles, so a
-// primitive that wants a number has to ask which — the same two-line dance
-// view-set! does.
-static inline double vxs_as_num(Value v) {
-  return v.is_int() ? static_cast<double>(v.as_int()) : v.as_real();
-}
-
-// A contract violation reported the way car reports one — fiber error
-// state, not raise_contract — so every violation behaves alike whichever
-// procedure notices it. See MANUAL section 6 on the two mechanisms.
-static inline void vxs_fail(VM &vm, const std::string &msg) {
-  if (vm.current_fiber) {
-    vm.current_fiber->state = Fiber::State::Error;
-    vm.current_fiber->error_message = "[VM Error] " + msg;
-  }
-}
-
-// An index argument: any number with an integral value. Not strictly an
-// exact integer, because (/ 4 2) is inexact here and (substring s 0 (/ n 2))
-// is a reasonable thing to write. 2.5 is still refused.
-static inline bool vxs_index_arg(VM &vm, Value v, const char *who, double &out) {
-  if (!v.is_number()) {
-    vxs_fail(vm, std::string(who) + ": contract violation, expected an integer index, got " +
-                     vm.format_value(v));
-    return false;
-  }
-  out = vxs_as_num(v);
-  if (out != std::floor(out)) {
-    vxs_fail(vm, std::string(who) + ": index must be a whole number, got " +
-                     vm.format_value(v));
-    return false;
-  }
-  return true;
-}
+// vxs_as_num, vxs_fail and the numeric-argument helpers live in vx_vm.h,
+// so the wasm primitives read their numbers the same way.
 
 // A distribution parameter that is either a constant or a column.
 //
@@ -2601,7 +2568,9 @@ void VM::init_primitives() {
 
   def_global("list-ref", heap.make_subr("list-ref", [](VM &vm, uint32_t, Value *args) -> Value {
     Value cur = args[0];
-    int32_t k = args[1].as_int();
+    double kd;
+    if (!vxs_count_arg(vm, args[1], "list-ref", kd)) return Value::unspecified();
+    int64_t k = static_cast<int64_t>(kd);
     while (k > 0 && Heap::is_cons(cur)) {
       cur = Heap::cdr(cur);
       --k;
@@ -2614,9 +2583,11 @@ void VM::init_primitives() {
     return Value::unspecified();
   }, 2, 2));
 
-  def_global("list-tail", heap.make_subr("list-tail", [](VM &, uint32_t, Value *args) -> Value {
+  def_global("list-tail", heap.make_subr("list-tail", [](VM &vm, uint32_t, Value *args) -> Value {
     Value cur = args[0];
-    int32_t k = args[1].as_int();
+    double kd;
+    if (!vxs_count_arg(vm, args[1], "list-tail", kd)) return Value::unspecified();
+    int64_t k = static_cast<int64_t>(kd);
     while (k > 0 && Heap::is_cons(cur)) {
       cur = Heap::cdr(cur);
       --k;
@@ -2875,8 +2846,14 @@ void VM::init_primitives() {
     return Value::from_int(static_cast<uint8_t>(args[0].as_char()));
   }, 1, 1));
 
-  def_global("integer->char", heap.make_subr("integer->char", [](VM &, uint32_t, Value *args) -> Value {
-    return Value::from_char(static_cast<char>(args[0].as_int()));
+  def_global("integer->char", heap.make_subr("integer->char", [](VM &vm, uint32_t, Value *args) -> Value {
+    double n;
+    if (!vxs_count_arg(vm, args[0], "integer->char", n)) return Value::unspecified();
+    if (n > 255.0) {
+      vxs_fail(vm, "integer->char: characters are 8-bit here, got " + vm.format_value(args[0]));
+      return Value::unspecified();
+    }
+    return Value::from_char(static_cast<char>(static_cast<uint8_t>(n)));
   }, 1, 1));
 
   def_global("string=?", heap.make_subr("string=?", [](VM &, uint32_t, Value *args) -> Value {
@@ -3086,7 +3063,8 @@ void VM::init_primitives() {
   def_global("%record-ref", heap.make_subr("%record-ref", [](VM &vm, uint32_t, Value *args) -> Value {
     if (!Heap::is_record(args[0])) vm.raise_contract("%record-ref: not a record");
     auto *rec = args[0].as_ptr<ObjRecord>();
-    long i = static_cast<long>(vxs_as_num(args[1]));
+    double i_d = vxs_count_or_raise(vm, args[1], "%record-ref");
+    long i = static_cast<long>(i_d);
     if (i < 0 || static_cast<size_t>(i) >= rec->fields.size()) {
       vm.raise_contract("%record-ref: field index out of range");
     }
@@ -3096,7 +3074,8 @@ void VM::init_primitives() {
   def_global("%record-set!", heap.make_subr("%record-set!", [](VM &vm, uint32_t, Value *args) -> Value {
     if (!Heap::is_record(args[0])) vm.raise_contract("%record-set!: not a record");
     auto *rec = args[0].as_ptr<ObjRecord>();
-    long i = static_cast<long>(vxs_as_num(args[1]));
+    double i_d = vxs_count_or_raise(vm, args[1], "%record-set!");
+    long i = static_cast<long>(i_d);
     if (i < 0 || static_cast<size_t>(i) >= rec->fields.size()) {
       vm.raise_contract("%record-set!: field index out of range");
     }
@@ -3117,8 +3096,10 @@ void VM::init_primitives() {
     auto *b = args[0].as_ptr<ObjBytes>();
     if (b->data.size() != 13 * 4) vm.raise_contract("rng-fill-uniform!: not an rng state buffer");
     ObjView *view = args[1].as_ptr<ObjView>();
-    long start = static_cast<long>(vxs_as_num(args[2]));
-    long count = static_cast<long>(vxs_as_num(args[3]));
+    double start_d = vxs_count_or_raise(vm, args[2], "rng-fill-uniform!");
+    long start = static_cast<long>(start_d);
+    double count_d = vxs_count_or_raise(vm, args[3], "rng-fill-uniform!");
+    long count = static_cast<long>(count_d);
     if (start < 0 || count < 0 || start + count > static_cast<long>(view->count)) {
       vm.raise_contract("rng-fill-uniform!: range out of bounds for this view");
     }
@@ -3156,8 +3137,10 @@ void VM::init_primitives() {
     auto *b = args[0].as_ptr<ObjBytes>();
     if (b->data.size() != 13 * 4) vm.raise_contract("rng-fill-flip!: not an rng state buffer");
     ObjView *view = args[1].as_ptr<ObjView>();
-    long start = static_cast<long>(vxs_as_num(args[2]));
-    long count = static_cast<long>(vxs_as_num(args[3]));
+    double start_d = vxs_count_or_raise(vm, args[2], "rng-fill-flip!");
+    long start = static_cast<long>(start_d);
+    double count_d = vxs_count_or_raise(vm, args[3], "rng-fill-flip!");
+    long count = static_cast<long>(count_d);
     if (start < 0 || count < 0 || start + count > static_cast<long>(view->count)) {
       vm.raise_contract("rng-fill-flip!: range out of bounds for this view");
     }
@@ -3208,8 +3191,10 @@ void VM::init_primitives() {
   def_global("logpdf-sum-normal", heap.make_subr("logpdf-sum-normal", [](VM &vm, uint32_t, Value *args) -> Value {
     if (!Heap::is_view(args[0])) vm.raise_contract("logpdf-sum-normal: expected a view");
     ObjView *v = args[0].as_ptr<ObjView>();
-    long start = static_cast<long>(vxs_as_num(args[1]));
-    long count = static_cast<long>(vxs_as_num(args[2]));
+    double start_d = vxs_count_or_raise(vm, args[1], "logpdf-sum-normal");
+    long start = static_cast<long>(start_d);
+    double count_d = vxs_count_or_raise(vm, args[2], "logpdf-sum-normal");
+    long count = static_cast<long>(count_d);
     if (start < 0 || count < 0 || start + count > static_cast<long>(v->count)) {
       vm.raise_contract("logpdf-sum-normal: range out of bounds for this view");
     }
@@ -3256,8 +3241,10 @@ void VM::init_primitives() {
   def_global("logpdf-sum-uniform", heap.make_subr("logpdf-sum-uniform", [](VM &vm, uint32_t, Value *args) -> Value {
     if (!Heap::is_view(args[0])) vm.raise_contract("logpdf-sum-uniform: expected a view");
     ObjView *v = args[0].as_ptr<ObjView>();
-    long start = static_cast<long>(vxs_as_num(args[1]));
-    long count = static_cast<long>(vxs_as_num(args[2]));
+    double start_d = vxs_count_or_raise(vm, args[1], "logpdf-sum-uniform");
+    long start = static_cast<long>(start_d);
+    double count_d = vxs_count_or_raise(vm, args[2], "logpdf-sum-uniform");
+    long count = static_cast<long>(count_d);
     if (start < 0 || count < 0 || start + count > static_cast<long>(v->count)) {
       vm.raise_contract("logpdf-sum-uniform: range out of bounds for this view");
     }
@@ -3284,9 +3271,11 @@ void VM::init_primitives() {
   def_global("logpdf-sum-flip", heap.make_subr("logpdf-sum-flip", [](VM &vm, uint32_t, Value *args) -> Value {
     if (!Heap::is_view(args[0])) vm.raise_contract("logpdf-sum-flip: expected a view");
     ObjView *v = args[0].as_ptr<ObjView>();
-    long start = static_cast<long>(vxs_as_num(args[1]));
-    long count = static_cast<long>(vxs_as_num(args[2]));
-    double p = vxs_as_num(args[3]);
+    double start_d = vxs_count_or_raise(vm, args[1], "logpdf-sum-flip");
+    long start = static_cast<long>(start_d);
+    double count_d = vxs_count_or_raise(vm, args[2], "logpdf-sum-flip");
+    long count = static_cast<long>(count_d);
+    double p = vxs_real_or_raise(vm, args[3], "logpdf-sum-flip");
     if (start < 0 || count < 0 || start + count > static_cast<long>(v->count)) {
       vm.raise_contract("logpdf-sum-flip: range out of bounds for this view");
     }
@@ -3311,9 +3300,11 @@ void VM::init_primitives() {
   def_global("logpdf-sum-exponential", heap.make_subr("logpdf-sum-exponential", [](VM &vm, uint32_t, Value *args) -> Value {
     if (!Heap::is_view(args[0])) vm.raise_contract("logpdf-sum-exponential: expected a view");
     ObjView *v = args[0].as_ptr<ObjView>();
-    long start = static_cast<long>(vxs_as_num(args[1]));
-    long count = static_cast<long>(vxs_as_num(args[2]));
-    double lambda = vxs_as_num(args[3]);
+    double start_d = vxs_count_or_raise(vm, args[1], "logpdf-sum-exponential");
+    long start = static_cast<long>(start_d);
+    double count_d = vxs_count_or_raise(vm, args[2], "logpdf-sum-exponential");
+    long count = static_cast<long>(count_d);
+    double lambda = vxs_real_or_raise(vm, args[3], "logpdf-sum-exponential");
     if (start < 0 || count < 0 || start + count > static_cast<long>(v->count)) {
       vm.raise_contract("logpdf-sum-exponential: range out of bounds for this view");
     }
@@ -3333,9 +3324,12 @@ void VM::init_primitives() {
   def_global("logpdf-sum-gamma", heap.make_subr("logpdf-sum-gamma", [](VM &vm, uint32_t, Value *args) -> Value {
     if (!Heap::is_view(args[0])) vm.raise_contract("logpdf-sum-gamma: expected a view");
     ObjView *v = args[0].as_ptr<ObjView>();
-    long start = static_cast<long>(vxs_as_num(args[1]));
-    long count = static_cast<long>(vxs_as_num(args[2]));
-    double alpha = vxs_as_num(args[3]), lambda = vxs_as_num(args[4]);
+    double start_d = vxs_count_or_raise(vm, args[1], "logpdf-sum-gamma");
+    long start = static_cast<long>(start_d);
+    double count_d = vxs_count_or_raise(vm, args[2], "logpdf-sum-gamma");
+    long count = static_cast<long>(count_d);
+    double alpha = vxs_real_or_raise(vm, args[3], "logpdf-sum-gamma");
+    double lambda = vxs_real_or_raise(vm, args[4], "logpdf-sum-gamma");
     if (start < 0 || count < 0 || start + count > static_cast<long>(v->count)) {
       vm.raise_contract("logpdf-sum-gamma: range out of bounds for this view");
     }
@@ -3359,9 +3353,12 @@ void VM::init_primitives() {
   def_global("logpdf-sum-beta", heap.make_subr("logpdf-sum-beta", [](VM &vm, uint32_t, Value *args) -> Value {
     if (!Heap::is_view(args[0])) vm.raise_contract("logpdf-sum-beta: expected a view");
     ObjView *v = args[0].as_ptr<ObjView>();
-    long start = static_cast<long>(vxs_as_num(args[1]));
-    long count = static_cast<long>(vxs_as_num(args[2]));
-    double a = vxs_as_num(args[3]), b = vxs_as_num(args[4]);
+    double start_d = vxs_count_or_raise(vm, args[1], "logpdf-sum-beta");
+    long start = static_cast<long>(start_d);
+    double count_d = vxs_count_or_raise(vm, args[2], "logpdf-sum-beta");
+    long count = static_cast<long>(count_d);
+    double a = vxs_real_or_raise(vm, args[3], "logpdf-sum-beta");
+    double b = vxs_real_or_raise(vm, args[4], "logpdf-sum-beta");
     if (start < 0 || count < 0 || start + count > static_cast<long>(v->count)) {
       vm.raise_contract("logpdf-sum-beta: range out of bounds for this view");
     }
@@ -3387,8 +3384,10 @@ void VM::init_primitives() {
   def_global("logsumexp", heap.make_subr("logsumexp", [](VM &vm, uint32_t, Value *args) -> Value {
     if (!Heap::is_view(args[0])) vm.raise_contract("logsumexp: expected a view");
     ObjView *v = args[0].as_ptr<ObjView>();
-    long start = static_cast<long>(vxs_as_num(args[1]));
-    long count = static_cast<long>(vxs_as_num(args[2]));
+    double start_d = vxs_count_or_raise(vm, args[1], "logsumexp");
+    long start = static_cast<long>(start_d);
+    double count_d = vxs_count_or_raise(vm, args[2], "logsumexp");
+    long count = static_cast<long>(count_d);
     if (start < 0 || count < 0 || start + count > static_cast<long>(v->count)) {
       vm.raise_contract("logsumexp: range out of bounds for this view");
     }
@@ -3444,8 +3443,10 @@ void VM::init_primitives() {
     if (!args[2].is_number() || !args[3].is_number()) {
       vm.raise_contract("rng-fill-normal!: expected (rng view start count loc scale)");
     }
-    long start = static_cast<long>(vxs_as_num(args[2]));
-    long count = static_cast<long>(vxs_as_num(args[3]));
+    double start_d = vxs_count_or_raise(vm, args[2], "rng-fill-normal!");
+    long start = static_cast<long>(start_d);
+    double count_d = vxs_count_or_raise(vm, args[3], "rng-fill-normal!");
+    long count = static_cast<long>(count_d);
     if (start < 0 || count < 0 ||
         static_cast<long>(start + count) > static_cast<long>(view->count)) {
       vm.raise_contract("rng-fill-normal!: range out of bounds for this view");
@@ -3506,9 +3507,11 @@ void VM::init_primitives() {
     // stream separates independent uses within one point, seed separates
     // runs. Getting this wrong is silent — the draws stay well-formed and
     // simply stop matching the device.
-    uint32_t ptnum  = static_cast<uint32_t>(vxs_as_num(args[0]));
-    uint32_t seed   = static_cast<uint32_t>(vxs_as_num(args[1]));
-    uint32_t stream = static_cast<uint32_t>(vxs_as_num(args[2]));
+    // Each must be a whole number in [0, 2^32): casting a negative or
+    // larger double to uint32_t is undefined, and 2.5 is not a stream.
+    uint32_t ptnum  = static_cast<uint32_t>(vxs_count_or_raise(vm, args[0], "rng-make"));
+    uint32_t seed   = static_cast<uint32_t>(vxs_count_or_raise(vm, args[1], "rng-make"));
+    uint32_t stream = static_cast<uint32_t>(vxs_count_or_raise(vm, args[2], "rng-make"));
     w[0] = ptnum; w[1] = 0u; w[2] = stream; w[3] = 0u;   // counter
     w[4] = seed;  w[5] = 0u; w[6] = 0u;     w[7] = 0u;   // key
     w[8] = w[9] = w[10] = w[11] = 0u;                    // block
@@ -3597,8 +3600,10 @@ void VM::init_primitives() {
     if (!args[2].is_number() || !args[3].is_number()) {
       vm.raise_contract("rng-fill-unit!: expected (rng view start count)");
     }
-    long start = static_cast<long>(vxs_as_num(args[2]));
-    long count = static_cast<long>(vxs_as_num(args[3]));
+    double start_d = vxs_count_or_raise(vm, args[2], "rng-fill-unit!");
+    long start = static_cast<long>(start_d);
+    double count_d = vxs_count_or_raise(vm, args[3], "rng-fill-unit!");
+    long count = static_cast<long>(count_d);
     if (start < 0 || count < 0 ||
         static_cast<long>(start + count) > static_cast<long>(view->count)) {
       vm.raise_contract("rng-fill-unit!: range out of bounds for this view");
@@ -3660,8 +3665,10 @@ void VM::init_primitives() {
     if (!args[2].is_number() || !args[3].is_number()) {
       vm.raise_contract("rng-categorical!: expected (rng view start count)");
     }
-    long start = static_cast<long>(vxs_as_num(args[2]));
-    long count = static_cast<long>(vxs_as_num(args[3]));
+    double start_d = vxs_count_or_raise(vm, args[2], "rng-categorical!");
+    long start = static_cast<long>(start_d);
+    double count_d = vxs_count_or_raise(vm, args[3], "rng-categorical!");
+    long count = static_cast<long>(count_d);
     if (start < 0 || count <= 0 ||
         static_cast<long>(start + count) > static_cast<long>(view->count)) {
       vm.raise_contract("rng-categorical!: range out of bounds for this view");
@@ -3773,8 +3780,10 @@ void VM::init_primitives() {
     if (!args[2].is_number() || !args[3].is_number()) {
       vm.raise_contract("rng-fill-categorical!: expected (rng out start count weights)");
     }
-    long start = static_cast<long>(vxs_as_num(args[2]));
-    long n     = static_cast<long>(vxs_as_num(args[3]));
+    double start_d = vxs_count_or_raise(vm, args[2], "rng-fill-categorical!");
+    long start = static_cast<long>(start_d);
+    double n_d = vxs_count_or_raise(vm, args[3], "rng-fill-categorical!");
+    long n = static_cast<long>(n_d);
     if (start < 0 || n <= 0 || start + n > static_cast<long>(out->count)) {
       vm.raise_contract("rng-fill-categorical!: range out of bounds for the output view");
     }
@@ -3857,7 +3866,7 @@ void VM::init_primitives() {
 
   def_global("eval-budget-ms!", heap.make_subr("eval-budget-ms!", [](VM &vm, uint32_t, Value *args) -> Value {
     if (!args[0].is_number()) vm.raise_contract("eval-budget-ms!: expected a number of milliseconds");
-    double ms = vxs_as_num(args[0]);
+    double ms = vxs_real_or_raise(vm, args[0], "eval-budget-ms!");
     if (!(ms > 0.0)) vm.raise_contract("eval-budget-ms!: the budget must be positive");
     double was = vm.eval_budget_ms;
     vm.eval_budget_ms = ms;
@@ -3907,6 +3916,10 @@ void VM::init_primitives() {
       } else if (Heap::is_bytes(args[i])) {
         const auto &src = args[i].as_ptr<ObjBytes>()->data;
         b->data.insert(b->data.end(), src.begin(), src.end());
+      } else {
+        // Used to be skipped without a word, so 3.0 or 'x appended nothing.
+        vm.raise_contract("bytes-append!: expected a string, an exact integer or bytes, got " +
+                          vm.format_value(args[i]));
       }
     }
     return Value::from_int(static_cast<int64_t>(b->data.size()));
@@ -3956,8 +3969,19 @@ void VM::init_primitives() {
                         " (expected :u8, :i32, :u32, :f32 or :f64)");
     }
     uint32_t esz = elem_size(elem);
-    uint32_t offset = (argc > 2 && args[2].is_int()) ? static_cast<uint32_t>(args[2].as_int()) : 0;
-    uint32_t stride = (argc > 3 && args[3].is_int()) ? static_cast<uint32_t>(args[3].as_int()) : esz;
+    // An offset or stride that was not a fixnum used to be replaced by the
+    // default without a word, so a view meant to start at byte 4.0 started
+    // at 0.
+    uint32_t offset = 0, stride = esz;
+    double d;
+    if (argc > 2) {
+      d = vxs_count_or_raise(vm, args[2], "bytes-view");
+      offset = static_cast<uint32_t>(d);
+    }
+    if (argc > 3) {
+      d = vxs_count_or_raise(vm, args[3], "bytes-view");
+      stride = static_cast<uint32_t>(d);
+    }
     if (stride < esz) stride = esz;
     size_t total = b->data.size();
     // How many whole elements fit, given where we start and how far apart
@@ -4043,7 +4067,7 @@ void VM::init_primitives() {
       vm.raise_contract("view-set!: contract violation, expected a number, got " +
                         vm.format_value(args[2]));
     }
-    double d = args[2].is_int() ? static_cast<double>(args[2].as_int()) : args[2].as_real();
+    double d = vxs_as_num(args[2]);
     uint8_t *p = v->bytes.as_ptr<ObjBytes>()->data.data() +
                  v->offset + static_cast<size_t>(args[1].as_int()) * v->stride;
     switch (v->elem) {
@@ -4425,7 +4449,12 @@ void VM::init_primitives() {
   // which it never could. Unbounded by default: a fiber that never
   // yields is the program's bug, same as any other infinite loop.
   auto subr_run_fibers = [](VM &vm, uint32_t argc, Value *args) -> Value {
-    size_t max_rounds = argc > 0 ? static_cast<size_t>(args[0].as_real()) : VM::UNBOUNDED;
+    size_t max_rounds = VM::UNBOUNDED;
+    if (argc > 0) {
+      double r;
+      if (!vxs_count_arg(vm, args[0], "run-fibers", r)) return Value::unspecified();
+      max_rounds = static_cast<size_t>(r);
+    }
     for (size_t round = 0; !vm.active_fibers.empty() && round < max_rounds; ++round) {
       vm.step_all_active_fibers();
     }
@@ -4473,15 +4502,16 @@ void VM::init_primitives() {
       return Value::unspecified();
     }
     ObjVector *ov = args[0].as_ptr<ObjVector>();
-    int32_t ix = args[1].as_int();
-    if (ix < 0 || static_cast<uint32_t>(ix) >= ov->size) {
+    double ixd;
+    if (!vxs_index_arg(vm, args[1], "vector-ref", ixd)) return Value::unspecified();
+    if (ixd < 0.0 || ixd >= static_cast<double>(ov->size)) {
       if (vm.current_fiber) {
         vm.current_fiber->state = Fiber::State::Error;
-        vm.current_fiber->error_message = "[VM Error] vector-ref: index " + std::to_string(ix) + " out of bounds";
+        vm.current_fiber->error_message = "[VM Error] vector-ref: index " + vm.format_value(args[1]) + " out of bounds";
       }
       return Value::unspecified();
     }
-    return ov->get(static_cast<uint32_t>(ix));
+    return ov->get(static_cast<uint32_t>(ixd));
   };
   def_global("vector-ref", heap.make_subr("vector-ref", subr_vector_ref, 2, 2));
 
@@ -4494,15 +4524,16 @@ void VM::init_primitives() {
       return Value::unspecified();
     }
     ObjVector *ov = args[0].as_ptr<ObjVector>();
-    int32_t ix = args[1].as_int();
-    if (ix < 0 || static_cast<uint32_t>(ix) >= ov->size) {
+    double ixd;
+    if (!vxs_index_arg(vm, args[1], "vector-set!", ixd)) return Value::unspecified();
+    if (ixd < 0.0 || ixd >= static_cast<double>(ov->size)) {
       if (vm.current_fiber) {
         vm.current_fiber->state = Fiber::State::Error;
-        vm.current_fiber->error_message = "[VM Error] vector-set!: index " + std::to_string(ix) + " out of bounds";
+        vm.current_fiber->error_message = "[VM Error] vector-set!: index " + vm.format_value(args[1]) + " out of bounds";
       }
       return Value::unspecified();
     }
-    ov->set(static_cast<uint32_t>(ix), args[2]);
+    ov->set(static_cast<uint32_t>(ixd), args[2]);
     return Value::unspecified();
   };
   def_global("vector-set!", heap.make_subr("vector-set!", subr_vector_set, 3, 3));
@@ -5030,8 +5061,18 @@ void VM::init_primitives() {
   def_global("number->string", heap.make_subr("number->string", [](VM &vm, uint32_t argc, Value *args) -> Value {
     if (!args[0].is_number()) return vm.numeric_contract("number->string", args[0]);
     int radix = 10;
-    if (argc > 1 && args[1].is_int()) radix = args[1].as_int();
-    if (radix != 10 && radix >= 2 && radix <= 36) {
+    if (argc > 1) {
+      // A radix that was not a fixnum in [2, 36] used to be ignored, and
+      // the number came back in decimal as if none had been given.
+      double r;
+      if (!vxs_index_arg(vm, args[1], "number->string", r)) return Value::unspecified();
+      if (r < 2.0 || r > 36.0) {
+        vxs_fail(vm, "number->string: radix must be between 2 and 36, got " + vm.format_value(args[1]));
+        return Value::unspecified();
+      }
+      radix = static_cast<int>(r);
+    }
+    if (radix != 10) {
       // Both exact fixnums and INTEGRAL flonums format here. Every u32
       // value above 2^31 is a flonum in this system, and this path used
       // to accept only fixnums — so (number->string x 16) on one of them
@@ -5143,12 +5184,23 @@ void VM::init_primitives() {
     return Value::from_int(static_cast<int32_t>(args[0].as_ptr<ObjString>()->view().size()));
   }, 1, 1));
 
-  def_global("string-ref", heap.make_subr("string-ref", [](VM &, uint32_t, Value *args) -> Value {
-    if (!Heap::is_string(args[0])) return Value::from_char('\0');
+  // string-ref and string-set! used to answer #\nul (or do nothing) for a
+  // non-string, a non-number index or one out of range: the as_int() wart
+  // in its string form.
+  def_global("string-ref", heap.make_subr("string-ref", [](VM &vm, uint32_t, Value *args) -> Value {
+    if (!Heap::is_string(args[0])) {
+      vxs_fail(vm, "string-ref: contract violation, expected a string, got " + vm.format_value(args[0]));
+      return Value::unspecified();
+    }
     std::string_view sv = args[0].as_ptr<ObjString>()->view();
-    int32_t ix = args[1].as_int();
-    if (ix < 0 || static_cast<size_t>(ix) >= sv.size()) return Value::from_char('\0');
-    return Value::from_char(sv[ix]);
+    double ix;
+    if (!vxs_index_arg(vm, args[1], "string-ref", ix)) return Value::unspecified();
+    if (ix < 0.0 || ix >= static_cast<double>(sv.size())) {
+      vxs_fail(vm, "string-ref: index " + vm.format_value(args[1]) + " out of range for a string of length " +
+                       std::to_string(sv.size()));
+      return Value::unspecified();
+    }
+    return Value::from_char(sv[static_cast<size_t>(ix)]);
   }, 2, 2));
 
   // Anything that is neither a string nor a symbol used to fall through
@@ -5220,7 +5272,9 @@ void VM::init_primitives() {
   }, 3, 3));
 
   def_global("make-string", heap.make_subr("make-string", [](VM &vm, uint32_t argc, Value *args) -> Value {
-    uint32_t len = static_cast<uint32_t>(args[0].as_int());
+    double lend;
+    if (!vxs_count_arg(vm, args[0], "make-string", lend)) return Value::unspecified();
+    uint32_t len = static_cast<uint32_t>(lend);
     char fill = (argc > 1 && args[1].is_char()) ? args[1].as_char() : ' ';
     return vm.heap.make_string(std::string(len, fill));
   }, 1, 2));
@@ -5239,13 +5293,24 @@ void VM::init_primitives() {
     return vm.heap.make_string(std::string(args[0].as_ptr<ObjString>()->view()));
   }, 1, 1));
 
-  def_global("string-set!", heap.make_subr("string-set!", [](VM &, uint32_t, Value *args) -> Value {
-    if (!Heap::is_string(args[0])) return Value::unspecified();
-    ObjString *os = args[0].as_ptr<ObjString>();
-    int32_t ix = args[1].as_int();
-    if (ix >= 0 && static_cast<uint32_t>(ix) < os->length && args[2].is_char()) {
-      os->chars[ix] = args[2].as_char();
+  def_global("string-set!", heap.make_subr("string-set!", [](VM &vm, uint32_t, Value *args) -> Value {
+    if (!Heap::is_string(args[0])) {
+      vxs_fail(vm, "string-set!: contract violation, expected a string, got " + vm.format_value(args[0]));
+      return Value::unspecified();
     }
+    ObjString *os = args[0].as_ptr<ObjString>();
+    double ix;
+    if (!vxs_index_arg(vm, args[1], "string-set!", ix)) return Value::unspecified();
+    if (ix < 0.0 || ix >= static_cast<double>(os->length)) {
+      vxs_fail(vm, "string-set!: index " + vm.format_value(args[1]) + " out of range for a string of length " +
+                       std::to_string(os->length));
+      return Value::unspecified();
+    }
+    if (!args[2].is_char()) {
+      vxs_fail(vm, "string-set!: contract violation, expected a character, got " + vm.format_value(args[2]));
+      return Value::unspecified();
+    }
+    os->chars[static_cast<size_t>(ix)] = args[2].as_char();
     return Value::unspecified();
   }, 3, 3));
 
@@ -5725,8 +5790,18 @@ void VM::init_primitives() {
     return Value::from_symbol_id(vm.intern("vxs"));
   }, 0, 0));
 
-  def_global("exit", heap.make_subr("exit", [](VM &, uint32_t argc, Value *args) -> Value {
-    int code = (argc > 0 && args[0].is_int()) ? args[0].as_int() : 0;
+  // R7RS: no argument or #t is success, #f is failure, an integer is the
+  // status. #f used to exit 0, and so did anything else not a fixnum.
+  def_global("exit", heap.make_subr("exit", [](VM &vm, uint32_t argc, Value *args) -> Value {
+    int code = 0;
+    if (argc > 0) {
+      if (args[0].is_false()) code = 1;
+      else if (args[0].is_int()) code = args[0].as_int();
+      else if (args[0] != Value::boolean_true()) {
+        vxs_fail(vm, "exit: expected #t, #f or an exact integer, got " + vm.format_value(args[0]));
+        return Value::unspecified();
+      }
+    }
     std::exit(code);
   }, 0, 1));
 

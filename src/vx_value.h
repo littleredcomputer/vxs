@@ -174,11 +174,18 @@ struct Value {
     return d;
   }
 
+  // as_int() and as_real() are total over is_number() and refuse
+  // anything else. They used to return 0 and 0.0 for a non-number, which
+  // turned every unchecked call site into a source of plausible wrong
+  // answers. A primitive reading an argument should use vxs_real_arg,
+  // vxs_index_arg or vxs_count_arg (vx_vm.cpp), which report a contract
+  // violation instead of reaching this assert.
   inline int32_t as_int() const {
     if (is_int())
       return static_cast<int32_t>(raw & INT_MASK);
     if (is_double())
       return static_cast<int32_t>(as_double());
+    assert(false && "as_int() on a non-number");
     return 0;
   }
 
@@ -187,6 +194,7 @@ struct Value {
       return static_cast<double>(as_int());
     if (is_double())
       return as_double();
+    assert(false && "as_real() on a non-number");
     return 0.0;
   }
 

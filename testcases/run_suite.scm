@@ -36,6 +36,7 @@
 (load "testcases/suite/26_curveplot.scm")
 (load "testcases/suite/27_gibbs.scm")
 (load "testcases/suite/28_mh.scm")
+(load "testcases/suite/29_numeric_args.scm")
 
 (if (total-summary)
     (display "\n>>> ALL SUITES COMPLETED WITH ZERO ERRORS.\n\n")
