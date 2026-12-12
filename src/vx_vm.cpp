@@ -1900,7 +1900,13 @@ void VM::init_primitives() {
     for (uint32_t i = 0; i < argc; ++i) {
       if (!args[i].is_number()) return vm.numeric_contract("*", args[i]);
       if (!args[i].is_int()) all_int = false;
-      if (all_int) iprod *= args[i].as_int();
+      // Check EVERY step. The range test below runs once, at the end, and
+      // from the third factor on the int64 product can wrap before it gets
+      // there: (* 65536 65536 65536 65536) was an exact 0, and a wrapped
+      // zero passes any range test. On overflow the double product, kept
+      // all along, is the answer, as it is for any result past fixnum range.
+      if (all_int && __builtin_mul_overflow(iprod, static_cast<int64_t>(args[i].as_int()), &iprod))
+        all_int = false;
       dprod *= args[i].as_real();
     }
     if (all_int) {

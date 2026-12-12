@@ -25,6 +25,11 @@
 ;; 2. 64-Bit Integer & Overflow Promotion
 (assert-equal "64-bit addition overflow to double" 4000000000.0 (+ 2000000000 2000000000))
 (assert-equal "64-bit multiplication overflow to double" 1000000000000.0 (* 1000000 1000000))
+;; The range check used to run once, after the loop, and an int64 product
+;; of three or more factors can wrap before then: this was an exact 0.
+(assert-equal "product overflow is caught at every step" (expt 2.0 64) (* 65536 65536 65536 65536))
+(assert-true "and a product past int64 is never a wrapped exact value"
+             (inexact? (* 2147483647 2147483647 2147483647)))
 (assert-equal "large quotient" 1000000.0 (quotient (* 1000000 1000000) 1000000))
 (assert-equal "large remainder" 0 (remainder (* 1000000 1000000) 1000000))
 
