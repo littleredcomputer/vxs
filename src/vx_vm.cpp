@@ -2196,6 +2196,9 @@ void VM::init_primitives() {
   }, 1, 2));
   def_global("expt", heap.make_subr("expt", [](VM &vm, uint32_t, Value *args) -> Value { if (!args[0].is_number()) return vm.numeric_contract("expt", args[0]); if (!args[1].is_number()) return vm.numeric_contract("expt", args[1]); return Value::from_double(std::pow(args[0].as_real(), args[1].as_real())); }, 2, 2));
   def_global("log", heap.make_subr("log", [](VM &vm, uint32_t, Value *args) -> Value { if (!args[0].is_number()) return vm.numeric_contract("log", args[0]); return Value::from_double(std::log(args[0].as_real())); }, 1, 1));
+  // log(1+x) and exp(x)-1 without the cancellation near zero: (log1p (- p)) is log(1-p) for a tiny p.
+  def_global("log1p", heap.make_subr("log1p", [](VM &vm, uint32_t, Value *args) -> Value { if (!args[0].is_number()) return vm.numeric_contract("log1p", args[0]); return Value::from_double(std::log1p(args[0].as_real())); }, 1, 1));
+  def_global("expm1", heap.make_subr("expm1", [](VM &vm, uint32_t, Value *args) -> Value { if (!args[0].is_number()) return vm.numeric_contract("expm1", args[0]); return Value::from_double(std::expm1(args[0].as_real())); }, 1, 1));
 
   // Cons / List
   auto subr_cons = [](VM &vm, uint32_t, Value *args) -> Value {
