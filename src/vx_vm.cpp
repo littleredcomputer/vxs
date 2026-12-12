@@ -3050,6 +3050,9 @@ void VM::init_primitives() {
     // can be collected out from under us.
     rec->fields.reserve(argc - 2);
     for (uint32_t i = 2; i < argc; ++i) rec->fields.push_back(args[i]);
+    // allocate() charged an empty record; charge the fields too, as the
+    // sweep counts them (obj_allocated_size), so collections come on time.
+    vm.heap.note_extra_bytes(rec->fields.capacity() * sizeof(Value));
     return rv;
   }, 2, UINT32_MAX));
 

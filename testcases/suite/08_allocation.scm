@@ -191,6 +191,20 @@
 (gc)
 (assert-true "nor when a grown map is collected"
              (< (live-bytes) (+ alloc-baseline 100000)))
+;; A record keeps its fields in a vector that %record fills after allocate()
+;; has charged for the empty record. The sweep counts the fields, so the
+;; running counter must too, or a record-heavy program runs past the
+;; collection threshold. Survivors must cost at least what the sweep says.
+(define-record-type <wide> (make-wide a b c d e f g h) wide?
+  (a wide-a) (b wide-b) (c wide-c) (d wide-d) (e wide-e) (f wide-f) (g wide-g) (h wide-h))
+(gc)
+(define wides (let fill ((i 0) (acc '())) (if (< i 10000) (fill (+ i 1) (cons (make-wide i i i i i i i i) acc)) acc)))
+(define charged (live-bytes))
+(gc)
+;; Without the charge the counter falls 640,000 bytes short (10,000 × 8 fields
+;; × 8 bytes); the margin allows for small growth that is charged at the sweep.
+(assert-true "a record is charged for its fields when it is made" (>= charged (- (live-bytes) 100000)))
+(set! wides #f)
 
 
 ;;--- what a missing key gives back -------------------------------------
