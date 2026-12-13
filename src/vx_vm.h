@@ -1266,7 +1266,8 @@ bool vxs_parse_integer(VM &vm, std::string_view text, int radix, Value &out);
 
 // R7RS's number syntax, for the reader and string->number (see the
 // definition). Unrepresentable: a number by the grammar, with no value vxs
-// can hold (1e500, 1/0); why then says what is wrong.
+// can hold (1e500, 1/0); why then says what is wrong. The reader makes it
+// an error, string->number #f.
 enum class NumberSyntax { None, Number, Unrepresentable };
 NumberSyntax vxs_parse_number(VM &vm, std::string_view text, int radix, Value &out, std::string &why);
 

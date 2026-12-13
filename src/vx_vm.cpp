@@ -6020,17 +6020,15 @@ void VM::init_primitives() {
 
     // The reader's grammar (vxs_parse_number), with radix as the default
     // that a prefix in the text overrides: "#xff" is 255 whatever radix
-    // says. Text that is no number gives #f; text that is one but has no
-    // value vxs can hold, "1e500" or "1/0", is an error, as it is to the
-    // reader. strtod used to decide, so "inf" and "0x10" were numbers.
+    // says. #f for text that gives no number vxs can hold: text that is no
+    // number, and "1e500" or "1/0" too, which the reader calls an error. A
+    // literal is the programmer's claim, worth stopping on; this is a
+    // question, as in a loop asking whether a usable number was typed.
+    // strtod used to decide, so "inf" and "0x10" were numbers.
     Value v;
     std::string why;
-    switch (vxs_parse_number(vm, sv, radix, v, why)) {
-      case NumberSyntax::Number: return v;
-      case NumberSyntax::None: return Value::boolean_false();
-      case NumberSyntax::Unrepresentable: break;
-    }
-    return vm.contract_violation("string->number", std::string(sv) + " " + why);
+    if (vxs_parse_number(vm, sv, radix, v, why) == NumberSyntax::Number) return v;
+    return Value::boolean_false();
   }, 1, 2));
 
   def_global("string-length", heap.make_subr("string-length", [](VM &, uint32_t, Value *args) -> Value {

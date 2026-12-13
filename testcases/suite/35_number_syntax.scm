@@ -9,7 +9,8 @@
 ;;
 ;; Three outcomes: a number; no number, so the reader makes a symbol and
 ;; string->number gives #f; or a number by the grammar with no value vxs
-;; can hold (1e500, 1/0, #e+inf.0), an error for both.
+;; can hold (1e500, 1/0, #e+inf.0), a read error, and #f from
+;; string->number, which is asked rather than told.
 ;;
 ;; same? is eqv?, so exactness is checked along with value.
 ;;----------------------------------------------------------------------
@@ -77,8 +78,8 @@
 ;; --- a number with no value: an error -------------------------------------
 (for-each (lambda (text)
             (assert-true (string-append "reading " text " is an error") (fails? (lambda () (reads text))))
-            (assert-true (string-append "and so is (string->number \"" text "\")")
-                         (fails? (lambda () (string->number text)))))
+            (assert-false (string-append "while (string->number \"" text "\") is #f")
+                          (string->number text)))
           '("1e500" "-1e309" "1/0" "#x-1/0" "#e+inf.0" "#e-nan.0" "#i1e400" "#e1e100000000"))
 (for-each (lambda (text)
             (assert-true (string-append "reading " text " is an error") (fails? (lambda () (reads text))))

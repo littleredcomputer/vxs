@@ -2188,8 +2188,9 @@ R7RS §7.1.1's grammar for the real numbers:
 
 A radix and an exactness prefix may each appear once, in either order.
 `string->number`'s radix argument is a default that a prefix overrides,
-and it gives `#f` for text that is no number, but an error for `"1e500"`,
-as the reader does. R7RS §6.2.3 asks for an error on an exact constant
+and it gives `#f` for any text that makes no number vxs holds, `"1e500"`
+included: a literal is a claim worth stopping on, where `string->number`
+is asked a question, as by a loop checking what was typed. R7RS §6.2.3 asks for an error on an exact constant
 past an implementation's range; vxs applies the rule to `1e500` too,
 rather than read a literal as a different number. A number below the
 smallest subnormal, `1e-400`, reads as `0.0`, which is the nearest
