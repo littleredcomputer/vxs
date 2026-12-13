@@ -268,13 +268,13 @@
   ;; On the device `if` is select, so BOTH arms are evaluated — which is
   ;; safe here only because neither traps.
   ;;
-  ;; `-inf` is a literal the reader already understands, and lib/wgsl.scm
+  ;; `-inf.0` is R7RS's literal for it, which the reader reads; lib/wgsl.scm
   ;; stops it from being one on the way out: WGSL has no spelling for an
   ;; infinity, so the emitter turns it into a call to a helper that
   ;; divides by a runtime zero. Writing (log 0.0) here instead is correct
   ;; Scheme and a shader that will not compile, which is exactly what this
   ;; line used to say.
-  (if (< v 0.0) -inf (- (log rate) (* rate v))))
+  (if (< v 0.0) -inf.0 (- (log rate) (* rate v))))
 
 ;; Gamma(alpha, rate=lambda). lambda is the RATE, matching random-gamma,
 ;; which multiplies a Gamma(alpha, theta=1) draw by 1/lambda.
@@ -482,10 +482,10 @@
     ;; table, or one whose weight is zero, is impossible rather than
     ;; merely unlikely.
     (if (or (< i 0) (>= i k))
-        -inf
+        -inf.0
         (let ((w (view-ref ws i)))
           (if (<= w 0.0)
-              -inf
+              -inf.0
               (- (log w) (log (view-sum ws))))))))
 
 (define fill-categorical! (generic-fill random-categorical))
@@ -500,10 +500,10 @@
           acc
           (let ((j (inexact->exact (round (view-ref view (+ start i))))))
             (if (or (< j 0) (>= j k))
-                -inf
+                -inf.0
                 (let ((w (view-ref ws j)))
                   (if (<= w 0.0)
-                      -inf
+                      -inf.0
                       (loop (+ i 1) (+ acc (- (log w) tot)))))))))))
 
 (define (sum-categorical! view start count ws)
@@ -552,7 +552,7 @@
           (let ((a (view-ref alpha i))
                 (x (view-ref v i)))
             (if (<= x 0.0)
-                -inf
+                -inf.0
                 (loop (+ i 1)
                       (+ asum a)
                       (+ lg (lgamma a))

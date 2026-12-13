@@ -185,8 +185,8 @@
 ;; compile errors. The helpers below hide a runtime `var` to divide by,
 ;; which is the only way to reach the IEEE value.
 ;;
-;; So a kernel writes `-inf` the way Scheme already spells it — the reader
-;; reads it as a number, and this is where it stops being one. A model
+;; So a kernel writes `-inf.0` the way R7RS spells it — the reader reads
+;; it as a number, and this is where it stops being one. A model
 ;; wanting to say "this configuration is impossible" needs no vocabulary
 ;; it would not otherwise have.
 ;;
@@ -317,7 +317,7 @@
                       ", and WGSL evaluates a literal argument at"
                       " shader-creation time and rejects that."
                       " Write the value itself — a non-finite literal"
-                      " such as -inf is emitted as a runtime helper.")))))))
+                      " such as -inf.0 is emitted as a runtime helper.")))))))
 
 ;; Run a compile with the stage declared, and put it back afterwards even
 ;; if the compile raises — a harness that left the stage set would license
@@ -507,7 +507,7 @@
        (if (not shape)
            (error 'wgsl "mat-col: not a matrix, got:"
                   (wgsl-type-name (wgsl-type-of m))))
-       (if (or (not (integer? i)) (< i 0) (>= i (cadr shape)))
+       (if (or (not (exact-integer? i)) (< i 0) (>= i (cadr shape)))
            (error 'wgsl
                   (string-append "mat-col: column must be a literal 0.."
                                  (number->string (- (cadr shape) 1)) ", got")
@@ -589,7 +589,7 @@
     ((eq? op 'u32)
      (wgsl-arity op args 1)
      (let ((x (car args)))
-       (if (and (number? x) (integer? x) (>= x 0))
+       (if (and (exact-integer? x) (>= x 0))
            (wgsl-result :u32 '() (string-append (number->string x) "u"))
            (let ((r (wgsl x env)))
              (cond ((eq? (wgsl-type-of r) :u32) r)
@@ -618,7 +618,7 @@
      (if (not (= (length args) 4))
          (error 'wgsl "fold-i: expected (fold-i N init (idx acc) body)"))
      (let ((n (car args)) (init-x (cadr args)) (vars (caddr args)) (body (cadddr args)))
-       (if (or (not (integer? n)) (< n 0))
+       (if (or (not (exact-integer? n)) (< n 0))
            (error 'wgsl "fold-i: the bound must be a non-negative integer literal" n))
        (if (or (not (pair? vars)) (not (pair? (cdr vars)))
                (not (symbol? (car vars))) (not (symbol? (cadr vars)))
@@ -1311,7 +1311,7 @@
         (let ((spec (car ss)))
           (if (or (not (pair? spec)) (not (pair? (cdr spec)))
                   (not (symbol? (car spec)))
-                  (not (integer? (cadr spec))) (< (cadr spec) 1))
+                  (not (exact-integer? (cadr spec))) (< (cadr spec) 1))
               (error "shared-layout!: expected (name length), length >= 1" spec))
           (loop (cdr ss) (+ off (cadr spec))
                 (cons (list (car spec) off (cadr spec)) acc))))))

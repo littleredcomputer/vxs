@@ -288,7 +288,7 @@ private:
     if (form.is_int() || form.is_double() || form.is_bool() || form.is_nil() ||
         form.is_unspecified() || form.is_eof() || form.is_char() ||
         form.is_keyword() || Heap::is_string(form) || Heap::is_vector(form) ||
-        Heap::is_map(form) || Heap::is_bignum(form)) {
+        Heap::is_map(form) || Heap::is_bignum(form) || Heap::is_ratio(form)) {
       emit_constant(form, chunk);
       return;
     }

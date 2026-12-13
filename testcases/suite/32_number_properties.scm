@@ -137,6 +137,14 @@
   (lambda (a r) (eqv? (string->number (number->string a r) r) a)))
 (for-all "a double survives number->string" flonum
   (lambda (x) (same? (string->number (number->string x)) x)))
+(for-all "an exact rational survives number->string in any radix"
+  (list rational (one-of 10 2 8 16 36))
+  (lambda (q r) (eqv? (string->number (number->string q r) r) q)))
+(for-all "any number, infinities and NaN too, survives write and read" number
+  (lambda (x)
+    (let ((p (open-output-string)))
+      (write x p)
+      (eqv? (read (open-input-string (get-output-string p))) x))))
 
 ;; --- exactness ------------------------------------------------------------
 (for-all "exact undoes inexact up to 2^53" integer
@@ -182,6 +190,37 @@
     (assume (< (abs n) (expt 2 52)))
     (let ((x (+ (inexact n) 0.5)))
       (and (even? (round x)) (= (abs (- (round x) x)) 0.5)))))
+
+;; --- exact rationals -----------------------------------------------------
+(for-all "rationals are a field" (list rational rational rational)
+  (lambda (a b c)
+    (and (eqv? (+ a b) (+ b a)) (eqv? (* a b) (* b a))
+         (eqv? (* a (+ b c)) (+ (* a b) (* a c)))
+         (eqv? (- (+ a b) b) a)
+         (or (zero? b) (and (eqv? (* (/ a b) b) a) (eqv? (/ a b) (* a (/ b))))))))
+(for-all "a rational is in lowest terms, its denominator positive" rational
+  (lambda (q)
+    (let ((n (numerator q)) (d (denominator q)))
+      (and (exact-integer? n) (exact-integer? d) (positive? d)
+           (= 1 (gcd n d)) (eqv? (/ n d) q)
+           (eq? (integer? q) (= d 1))))))
+(for-all "inexact is within half a unit in the last place" rational
+  (lambda (q)
+    (let ((x (inexact q)))
+      (assume (and (finite? x) (> (abs x) 2.2250738585072014e-308)))
+      (<= (abs (- q (exact x))) (* (abs (exact x)) (expt 2 -53))))))
+(for-all "exact then inexact gives back any finite double" flonum
+  (lambda (x)
+    (assume (and (finite? x) (not (eqv? x -0.0))))
+    (eqv? (inexact (exact x)) x)))
+(for-all "floor, ceiling, round and truncate of a rational" rational
+  (lambda (q)
+    (let ((f (floor q)) (c (ceiling q)) (r (round q)) (t (truncate q)))
+      (and (exact-integer? f) (exact-integer? c) (exact-integer? r) (exact-integer? t)
+           (<= f q) (< q (+ f 1)) (<= (- c 1) q) (<= q c)
+           (<= (abs (- r q)) (/ 1 2))
+           (or (not (= (abs (- r q)) (/ 1 2))) (even? r))
+           (<= (abs t) (abs q)) (< (abs (- q t)) 1)))))
 
 ;; --- found by the properties above, and kept ----------------------------
 ;; Each was a wrong answer before this layer existed. Plain assertions, so

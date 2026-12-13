@@ -5,6 +5,7 @@
 #include "vx_vm.h"
 #include <cctype>
 #include <cerrno>
+#include <cstring>
 #include <climits>
 #include <sstream>
 #include <string_view>
@@ -479,23 +480,23 @@ private:
       return Value::from_keyword_id(kw_id);
     }
 
-    // Number (Integer or Real)
-    char *endptr = nullptr;
-    const char *begin = token.data();
-
-    // An integer, exact whatever its size: a fixnum, or past 2^47 a
-    // bignum. Reading one too wide as int32_t, as this once did, turned
-    // 4294967295 into -1; reading one past 2^53 as a double rounded it.
-    // Either is a literal quietly becoming a different number, which is
-    // about the worst failure a reader has.
-    Value integer;
-    if (vxs_parse_integer(vm, token, 10, integer)) return integer;
-
-    // Check if it's a float
-    double double_val = std::strtod(begin, &endptr);
-    if (endptr == begin + token.size()) {
-      return Value::from_double(double_val);
+    // A number, by R7RS's grammar (vxs_parse_number): 42, -7/3, #xff,
+    // #e1.5, 6.02e23, +inf.0. An integer is exact whatever its size.
+    // Reading one too wide as int32_t, as this once did, turned 4294967295
+    // into -1; reading one past 2^53 as a double rounded it. Either is a
+    // literal quietly becoming a different number, which is about the
+    // worst failure a reader has; so a literal with no value vxs can hold,
+    // 1e500 or 1/0, is an error rather than an infinity.
+    Value number;
+    std::string why;
+    switch (vxs_parse_number(vm, token, 10, number, why)) {
+      case NumberSyntax::Number: return number;
+      case NumberSyntax::Unrepresentable: fault(start, std::string(token) + " " + why);
+      case NumberSyntax::None: break;
     }
+    // A radix or exactness prefix promises a number.
+    if (token.size() >= 2 && token[0] == '#' && std::strchr("xXbBoOdDeEiI", token[1]))
+      fault(start, "bad number: " + std::string(token));
 
     // Otherwise it's a symbol
     uint32_t sym_id = vm.intern(std::string(token));

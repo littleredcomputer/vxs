@@ -44,7 +44,7 @@
 (same? "(expt 0 0) is exact 1, as R4RS says" 1 (expt 0 0))
 (same? "(expt -3 3)" -27 (expt -3 3))
 (same? "an inexact base stays inexact" 8.0 (expt 2.0 3))
-(same? "a negative power is inexact, until rationals" 0.5 (expt 2 -1))
+(same? "a negative power is exact too (layer 34)" (/ 1 2) (expt 2 -1))
 (same? "past the fixnum range, exact" 18446744073709551616 (expt 2 64))
 
 ;; --- the integer division family ----------------------------------------
@@ -85,7 +85,7 @@
 (same? "exact of an exact integer is itself" 7 (exact 7))
 (same? "inexact" 3.0 (inexact 3))
 (same? "exact->inexact is the same" 3.0 (exact->inexact 3))
-(assert-true "exact refuses 2.5 until rationals (it was 2)" (fails? (lambda () (exact 2.5))))
+(same? "exact of 2.5 is 5/2 (it was 2)" (/ 5 2) (exact 2.5))
 (assert-true "exact refuses an infinity" (fails? (lambda () (exact (/ 1.0 0.0)))))
 (assert-true "exact refuses a NaN" (fails? (lambda () (exact (- (/ 1.0 0.0) (/ 1.0 0.0))))))
 (assert-true "exact refuses a symbol" (fails? (lambda () (exact 'x))))
@@ -116,7 +116,7 @@
 
 ;; --- a vector as a procedure: vector-ref's index rule -----------------------
 (same? "a fixnum index" 20 ([10 20 30] 1))
-(same? "a whole flonum index, as vector-ref takes" 20 ([10 20 30] 1.0))
+(same? "a whole flonum is no index: the default, as for a missing key" 'none ([10 20 30] 1.0 'none))
 (same? "a fractional index gives the default" 'none ([10 20 30] 1.5 'none))
 (same? "an index past the end gives the default" 'none ([10 20 30] 3 'none))
 

@@ -788,16 +788,14 @@ struct VM {
     if (Heap::is_map(callee)) {
       return callee.as_ptr<ObjMap>()->get(args[0], def_val);
     }
-    // The index rule is vector-ref's (vxs_index_arg): a whole number, which
-    // for now includes a whole flonum. It used to take a fixnum only, so
-    // ([10 20 30] 1.0) gave the default where (vector-ref v 1.0) gave 20.
+    // A vector is a table from exact integers: an index in range gives its
+    // element, and anything else the default, as a key missing from a map
+    // does. So ([10 20 30] 1.0) is the default, since 1.0 is no exact
+    // integer (vector-ref refuses it); a bignum is never in range.
     ObjVector *v = callee.as_ptr<ObjVector>();
-    // Immediate numbers only: a bignum is never an index in range, so it
-    // gives the default, as any other out-of-range index does.
-    if (args[0].is_immediate_number()) {
-      double ix = args[0].as_immediate_real();
-      if (ix >= 0 && ix < static_cast<double>(v->size) && ix == std::floor(ix))
-        return v->get(static_cast<uint32_t>(ix));
+    if (args[0].is_int()) {
+      int64_t ix = args[0].as_int();
+      if (ix >= 0 && ix < static_cast<int64_t>(v->size)) return v->get(static_cast<uint32_t>(ix));
     }
     return def_val;
   }
@@ -1203,7 +1201,9 @@ private:
 
 inline bool vxs_is_bignum(Value v) { return Heap::is_bignum(v); }
 inline bool vxs_is_exact_integer(Value v) { return v.is_int() || Heap::is_bignum(v); }
-inline bool vxs_is_number(Value v) { return v.is_immediate_number() || Heap::is_bignum(v); }
+// Exact: an exact integer or a ratio. Every number is this or a flonum.
+inline bool vxs_is_exact(Value v) { return v.is_int() || Heap::is_bignum(v) || Heap::is_ratio(v); }
+inline bool vxs_is_number(Value v) { return v.is_immediate_number() || vxs_is_exact(v); }
 inline const mp_int *vxs_mp(Value v) { return &v.as_ptr<ObjBignum>()->z; }
 
 // libtommath reports failure as a return code: out of memory, or a request
@@ -1264,11 +1264,69 @@ void vxs_double_to_mp(double d, mp_int *out);
 std::string vxs_bignum_to_string(const mp_int *z, int radix);
 bool vxs_parse_integer(VM &vm, std::string_view text, int radix, Value &out);
 
-// A number as a double: inexact, and correctly rounded for a bignum.
+// R7RS's number syntax, for the reader and string->number (see the
+// definition). Unrepresentable: a number by the grammar, with no value vxs
+// can hold (1e500, 1/0); why then says what is wrong.
+enum class NumberSyntax { None, Number, Unrepresentable };
+NumberSyntax vxs_parse_number(VM &vm, std::string_view text, int radix, Value &out, std::string &why);
+
+// Exact rationals. A ratio is num/den in lowest terms with den > 1; an
+// exact integer is the ratio n/1. Like the integer helpers above, these
+// are the only code outside ObjRatio that knows the parts are mp_ints.
+
+// An exact number's numerator and denominator, to read: a ratio's own
+// parts, or n and 1 set in the temporaries. Valid while v is live and the
+// temporaries in scope.
+inline void vxs_as_ratio(Value v, const mp_int *&num, const mp_int *&den, MpTemp &nt, MpTemp &dt) {
+  if (Heap::is_ratio(v)) {
+    const ObjRatio *r = v.as_ptr<ObjRatio>();
+    num = &r->num;
+    den = &r->den;
+    return;
+  }
+  num = vxs_as_mp(v, nt);
+  mp_set_u32(&dt.z, 1);
+  den = &dt.z;
+}
+
+// num/den as an exact number, den != 0: reduced to lowest terms, the sign
+// moved to the numerator, and an integer when den divides num. The one
+// place a ratio is born, as vxs_from_mp is for a bignum. Takes over (and
+// may change) num and den.
+Value vxs_make_ratio(VM &vm, mp_int *num, mp_int *den);
+
+// The double nearest num/den (den > 0), ties to even, including in the
+// subnormal range: the division is carried far enough that one rounding
+// gives the answer. inf past the double range.
+double vxs_ratio_to_double(const mp_int *num, const mp_int *den);
+
+// The exact value of a finite double: an integer, or a ratio whose
+// denominator is a power of two.
+Value vxs_double_to_exact(VM &vm, double d);
+
+// "num/den" in radix 10: how the ahead-of-time compiler writes a ratio.
+Value vxs_ratio_from_text(VM &vm, const char *text);
+
+// A number as a double: inexact, and correctly rounded for a bignum or a
+// ratio.
 inline double vxs_as_num(Value v) {
   if (v.is_int()) return static_cast<double>(v.as_int());
   if (v.is_double()) return v.as_double();
+  if (Heap::is_ratio(v)) {
+    const ObjRatio *r = v.as_ptr<ObjRatio>();
+    return vxs_ratio_to_double(&r->num, &r->den);
+  }
   return vxs_bignum_to_double(vxs_mp(v));
+}
+
+// The sign of a number, exactly: -1, 0 or 1, and 0 for a NaN. A ratio's
+// double can be 0.0 (1/2^2000 is), so a sign test must not go through
+// vxs_as_num.
+inline int vxs_sign(Value v) {
+  if (v.is_int()) return (v.as_int() > 0) - (v.as_int() < 0);
+  if (v.is_double()) return (v.as_double() > 0.0) - (v.as_double() < 0.0);
+  const mp_int *z = Heap::is_ratio(v) ? &v.as_ptr<ObjRatio>()->num : vxs_mp(v);
+  return mp_iszero(z) ? 0 : mp_isneg(z) ? -1 : 1;
 }
 
 // A fixnum that a C int holds. Arguments handed on as an int (to the
@@ -1300,11 +1358,12 @@ inline void vxs_fail(VM &vm, const std::string &msg) {
 //     numbers here handles them; one that unboxes by hand would see a
 //     pointer.
 //
-// Three kinds: a REAL (any number), an INDEX (a number with an integral,
-// finite value: not strictly exact, because (/ 4 2) is inexact here and
-// (substring s 0 (/ n 2)) is a reasonable thing to write), and a COUNT (an
+// Three kinds: a REAL (any number), an INDEX (an exact integer, as R7RS
+// says: (vector-ref v 1.0) is an error, and so is 1/2), and a COUNT (an
 // index that is non-negative and below 2^32, so every cast a caller makes
-// to long, size_t or uint32_t is exact).
+// to long, size_t or uint32_t is exact). An index used to be any whole
+// number, flonums included, because (/ 4 2) was 2.0; it is 2 now, and a
+// whole flonum as an index was found only in tests of that rule.
 //
 // Each kind has two reporters, because a subr uses ONE error mechanism for
 // all its contracts (MANUAL section 6): vxs_*_arg records the violation in
@@ -1321,8 +1380,8 @@ inline bool vxs_check_num(VM &vm, Value v, const char *who, NumArg kind,
   }
   out = vxs_as_num(v);
   if (kind == NumArg::Real) return true;
-  if (!std::isfinite(out) || out != std::floor(out)) {
-    why = std::string(who) + ": expected a whole number, got " + vm.format_value(v);
+  if (!vxs_is_exact_integer(v)) {
+    why = std::string(who) + ": expected an exact integer, got " + vm.format_value(v);
     return false;
   }
   if (kind == NumArg::Count && (out < 0.0 || out > 4294967295.0)) {

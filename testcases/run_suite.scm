@@ -41,6 +41,8 @@
 (load "testcases/suite/31_bignums.scm")
 (load "testcases/suite/32_number_properties.scm")
 (load "testcases/suite/33_prop.scm")
+(load "testcases/suite/34_rationals.scm")
+(load "testcases/suite/35_number_syntax.scm")
 
 (if (total-summary)
     (display "\n>>> ALL SUITES COMPLETED WITH ZERO ERRORS.\n\n")

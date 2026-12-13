@@ -39,6 +39,7 @@ enum class ObjType : uint8_t {
   Generator,
   Record,
   Bignum,
+  Ratio,
   // Not a real object kind. destroy_obj stamps it on a QUARANTINED object
   // under --gc-poison, so any later use falls through every switch on type
   // instead of reading a recycled allocation. Last in the enum so no
@@ -459,6 +460,33 @@ struct ObjBignum : Obj {
   ObjBignum &operator=(const ObjBignum &) = delete;
 };
 
+//-----------------------------------------------------------------------------
+// Ratio: an exact rational that is not an integer, num/den in lowest terms
+// with den > 1 (so the sign is the numerator's). Two libtommath integers,
+// as in GMP's mini-mpq; like a bignum, a leaf the collector never traces,
+// immutable once made (Heap::make_ratio), and eqv? to another exactly
+// when both parts are equal. Built only through vxs_make_ratio, which
+// normalizes and gives an integer back as one.
+struct ObjRatio : Obj {
+  static constexpr ObjType TYPE_TAG = ObjType::Ratio;
+  mp_int num, den;
+
+  inline ObjRatio() : Obj(ObjType::Ratio) {
+    for (mp_int *z : {&num, &den}) {
+      z->used = 0;
+      z->alloc = 0;
+      z->sign = MP_ZPOS;
+      z->dp = nullptr;
+    }
+  }
+  inline ~ObjRatio() {
+    mp_clear(&num);
+    mp_clear(&den);
+  }
+  ObjRatio(const ObjRatio &) = delete;
+  ObjRatio &operator=(const ObjRatio &) = delete;
+};
+
 // An ORDERED hash map: the entries vector holds insertion order, which is
 // the map's meaning — iteration, printing, map-keys and map-values all read
 // it — and an index beside it answers "where is this key" in O(1).
@@ -504,18 +532,33 @@ struct ObjMap : Obj {
   static constexpr ObjType TYPE_TAG = ObjType::Map;
   static constexpr size_t INDEX_THRESHOLD = 64;
 
-  // The bignum that key is, or nullptr. Like a string, a bignum key
-  // compares by value: (expt 2 100) computed twice is one key.
-  static inline const ObjBignum *bignum_key(Value key) {
+  // The bignum or ratio that key is, or nullptr. Like a string, such a
+  // key compares by value: (expt 2 100) computed twice is one key, and so
+  // is (/ 1 3).
+  static inline const Obj *number_key(Value key) {
     if (!key.is_ptr()) return nullptr;
     const Obj *o = key.as_ptr<Obj>();
-    return o->type == ObjType::Bignum ? static_cast<const ObjBignum *>(o) : nullptr;
+    return (o->type == ObjType::Bignum || o->type == ObjType::Ratio) ? o : nullptr;
   }
 
-  static inline uint64_t bignum_hash(const ObjBignum *b) {
-    uint64_t h = b->z.sign == MP_NEG ? 0x9e3779b97f4a7c15ULL : 0;
-    for (int i = 0; i < b->z.used; ++i) h = KeyHash{}(h ^ static_cast<uint64_t>(b->z.dp[i]));
+  static inline uint64_t mp_hash(uint64_t h, const mp_int *z) {
+    h ^= z->sign == MP_NEG ? 0x9e3779b97f4a7c15ULL : 0;
+    for (int i = 0; i < z->used; ++i) h = KeyHash{}(h ^ static_cast<uint64_t>(z->dp[i]));
     return h;
+  }
+
+  static inline uint64_t number_hash(const Obj *o) {
+    if (o->type == ObjType::Bignum) return mp_hash(0, &static_cast<const ObjBignum *>(o)->z);
+    const ObjRatio *r = static_cast<const ObjRatio *>(o);
+    return mp_hash(mp_hash(1, &r->num), &r->den);
+  }
+
+  static inline bool number_equal(const Obj *a, const Obj *b) {
+    if (a->type != b->type) return false;
+    if (a->type == ObjType::Bignum)
+      return mp_cmp(&static_cast<const ObjBignum *>(a)->z, &static_cast<const ObjBignum *>(b)->z) == MP_EQ;
+    const ObjRatio *x = static_cast<const ObjRatio *>(a), *y = static_cast<const ObjRatio *>(b);
+    return mp_cmp(&x->num, &y->num) == MP_EQ && mp_cmp(&x->den, &y->den) == MP_EQ;
   }
 
   // The string that key is, or nullptr. An immediate key (a keyword, a
@@ -547,7 +590,7 @@ struct ObjMap : Obj {
   std::vector<std::pair<Value, Value>> entries;
   std::unordered_map<uint64_t, uint32_t, KeyHash> index;      // raw key -> position
   std::unordered_map<std::string_view, uint32_t> strings;     // string key -> position
-  std::unordered_multimap<uint64_t, uint32_t> bignums;        // bignum hash -> position
+  std::unordered_multimap<uint64_t, uint32_t> numbers;        // bignum or ratio hash -> position
   bool indexed = false;
 
   inline ObjMap() : Obj(ObjType::Map) {}
@@ -566,7 +609,7 @@ struct ObjMap : Obj {
   // so that this one stays what it was before strings were values.
   inline int64_t find(Value key) const {
     if (const ObjString *s = string_key(key)) [[unlikely]] return find_string(s);
-    if (const ObjBignum *b = bignum_key(key)) [[unlikely]] return find_bignum(b);
+    if (const Obj *n = number_key(key)) [[unlikely]] return find_number(n);
     if (indexed) {
       auto it = index.find(key.raw);
       return it == index.end() ? -1 : static_cast<int64_t>(it->second);
@@ -589,18 +632,18 @@ struct ObjMap : Obj {
     return -1;
   }
 
-  [[gnu::noinline]] int64_t find_bignum(const ObjBignum *b) const {
+  [[gnu::noinline]] int64_t find_number(const Obj *n) const {
     if (indexed) {
-      auto [lo, hi] = bignums.equal_range(bignum_hash(b));
+      auto [lo, hi] = numbers.equal_range(number_hash(n));
       for (auto it = lo; it != hi; ++it) {
-        const ObjBignum *e = bignum_key(entries[it->second].first);
-        if (e && mp_cmp(&e->z, &b->z) == MP_EQ) return static_cast<int64_t>(it->second);
+        const Obj *e = number_key(entries[it->second].first);
+        if (e && number_equal(e, n)) return static_cast<int64_t>(it->second);
       }
       return -1;
     }
     for (size_t i = 0; i < entries.size(); ++i) {
-      const ObjBignum *e = bignum_key(entries[i].first);
-      if (e && mp_cmp(&e->z, &b->z) == MP_EQ) return static_cast<int64_t>(i);
+      const Obj *e = number_key(entries[i].first);
+      if (e && number_equal(e, n)) return static_cast<int64_t>(i);
     }
     return -1;
   }
@@ -640,7 +683,7 @@ struct ObjMap : Obj {
     indexed = false;
     index.clear();
     strings.clear();
-    bignums.clear();
+    numbers.clear();
     if (entries.size() >= INDEX_THRESHOLD) rebuild_index();
   }
 
@@ -654,8 +697,8 @@ struct ObjMap : Obj {
          + index.size() * (sizeof(uint64_t) + sizeof(uint32_t) + 2 * sizeof(void *))
          + strings.bucket_count() * sizeof(void *)
          + strings.size() * (sizeof(std::string_view) + sizeof(uint32_t) + 3 * sizeof(void *))
-         + bignums.bucket_count() * sizeof(void *)
-         + bignums.size() * (sizeof(uint64_t) + sizeof(uint32_t) + 2 * sizeof(void *));
+         + numbers.bucket_count() * sizeof(void *)
+         + numbers.size() * (sizeof(uint64_t) + sizeof(uint32_t) + 2 * sizeof(void *));
     }
     return n;
   }
@@ -664,8 +707,8 @@ private:
   inline void add_to_index(Value key, uint32_t position) {
     if (const ObjString *s = string_key(key)) {
       strings.emplace(s->view(), position);
-    } else if (const ObjBignum *b = bignum_key(key)) {
-      bignums.emplace(bignum_hash(b), position);
+    } else if (const Obj *n = number_key(key)) {
+      numbers.emplace(number_hash(n), position);
     } else {
       index.emplace(key.raw, position);
     }
@@ -674,7 +717,7 @@ private:
   inline void rebuild_index() {
     index.clear();
     strings.clear();
-    bignums.clear();
+    numbers.clear();
     index.reserve(entries.size() * 2);
     for (size_t i = 0; i < entries.size(); ++i) {
       add_to_index(entries[i].first, static_cast<uint32_t>(i));
@@ -1169,6 +1212,18 @@ public:
     return Rooted(*this, Value::from_ptr(b));
   }
 
+  // A ratio that takes over num's and den's digits. They must already be
+  // in lowest terms with den > 1: vxs_make_ratio sees to that.
+  inline Value make_ratio(mp_int *num, mp_int *den) {
+    ObjRatio *r = allocate<ObjRatio>();
+    mp_exch(&r->num, num);
+    mp_exch(&r->den, den);
+    (void)mp_shrink(&r->num);
+    (void)mp_shrink(&r->den);
+    note_extra_bytes(static_cast<size_t>(r->num.alloc + r->den.alloc) * sizeof(mp_digit));
+    return Rooted(*this, Value::from_ptr(r));
+  }
+
   // A sealed buffer of n zeroed bytes — fixed size, ready to be viewed.
   inline Value make_bytes(size_t n) {
     ObjBytes *b = allocate<ObjBytes>(ObjBytes::Residency::Sealed);
@@ -1243,6 +1298,9 @@ public:
     return v.is_ptr() && v.as_ptr<Obj>()->type == ObjType::Record;
   }
 
+  static inline bool is_ratio(Value v) {
+    return v.is_ptr() && v.as_ptr<Obj>()->type == ObjType::Ratio;
+  }
   static inline bool is_bignum(Value v) {
     return v.is_ptr() && v.as_ptr<Obj>()->type == ObjType::Bignum;
   }
@@ -1348,6 +1406,7 @@ public:
       case ObjType::Generator: return sizeof(ObjGenerator) + ObjGenerator::FIBER_BASELINE_BYTES;
       case ObjType::Record:  return sizeof(ObjRecord) + static_cast<ObjRecord*>(obj)->fields.capacity() * sizeof(Value);
       case ObjType::Bignum:  return sizeof(ObjBignum) + static_cast<size_t>(static_cast<ObjBignum*>(obj)->z.alloc) * sizeof(mp_digit);
+      case ObjType::Ratio:   return sizeof(ObjRatio) + static_cast<size_t>(static_cast<ObjRatio*>(obj)->num.alloc + static_cast<ObjRatio*>(obj)->den.alloc) * sizeof(mp_digit);
       // Quarantined by --gc-poison: the payload is gone and only the
       // header is kept, so the header is all there is left to charge.
       case ObjType::Poisoned: return sizeof(Obj);
@@ -1415,6 +1474,7 @@ private:
       case ObjType::Generator: static_cast<ObjGenerator*>(obj)->~ObjGenerator(); break;
       case ObjType::Record:  static_cast<ObjRecord*>(obj)->~ObjRecord(); break;
       case ObjType::Bignum:  static_cast<ObjBignum*>(obj)->~ObjBignum(); break;
+      case ObjType::Ratio:   static_cast<ObjRatio*>(obj)->~ObjRatio(); break;
       case ObjType::Poisoned: break;   // already quarantined; nothing owns anything
     }
     // QUARANTINE instead of freeing, under --gc-poison.

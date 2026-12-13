@@ -19,9 +19,7 @@
 
 (test-suite "29_numeric_args: numeric arguments are checked, never defaulted")
 
-;; Not `inf`: the reader hands tokens to strtod, which reads the symbol
-;; inf (and nan, infinity) as a number. A reader fix for decision 11.
-(define an-infinity (/ 1.0 0.0))
+(define an-infinity +inf.0)
 
 ;; --- lists ------------------------------------------------------------
 (assert-true "list-ref refuses a symbol index (it was the first element)"
@@ -30,7 +28,8 @@
              (fails? (lambda () (list-ref '(a b c) 1.5))))
 (assert-true "list-ref refuses a negative index"
              (fails? (lambda () (list-ref '(a b c) -1))))
-(assert-equal "list-ref accepts a whole inexact index" 'b (list-ref '(a b c) 1.0))
+(assert-true "list-ref refuses a whole inexact index: an index is exact (R7RS)"
+             (fails? (lambda () (list-ref '(a b c) 1.0))))
 (assert-true "list-tail refuses a string count (it was the whole list)"
              (fails? (lambda () (list-tail '(a b c) "x"))))
 (assert-equal "list-tail still works" '(c) (list-tail '(a b c) 2))
@@ -50,7 +49,9 @@
              (fails? (lambda () (vector-ref v3 1.5))))
 (assert-true "vector-ref refuses an infinite index"
              (fails? (lambda () (vector-ref v3 an-infinity))))
-(assert-equal "vector-ref accepts a whole inexact index" 2 (vector-ref v3 1.0))
+(assert-true "vector-ref refuses a whole inexact index" (fails? (lambda () (vector-ref v3 1.0))))
+(assert-true "and an exact ratio" (fails? (lambda () (vector-ref v3 (/ 1 2)))))
+(assert-true "make-vector refuses an inexact count" (fails? (lambda () (make-vector 2.0))))
 (assert-true "vector-set! refuses a symbol index (it set element 0)"
              (fails? (lambda () (vector-set! v3 'x 9))))
 (assert-equal "and element 0 is untouched" 1 (vector-ref v3 0))

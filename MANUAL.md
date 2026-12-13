@@ -407,7 +407,8 @@ A non-number reaching a numeric primitive is a contract violation:
 (+ 1 'a)      ; [VM Error] +: contract violation, expected a number, got a
 (< 1 'a)      ; same — no plausible #f from comparing against a phantom 0.0
 (max 'a -5)   ; same — max used to RETURN the symbol
-(remainder 5 0) ; division by zero, same mechanism. (/ x 0) stays inf: IEEE.
+(remainder 5 0) ; division by zero, same mechanism, and so is (/ x 0): R7RS.
+(/ x 0.0)     ; an inexact zero gives inf or a NaN: IEEE.
 ```
 
 It was not always so: `as_real()`'s fall-through used to turn anything
@@ -1584,12 +1585,12 @@ small. The naive form overflows above ~709 and underflows to zero below
 ~−745, and log-weights live out there routinely:
 
 ```
-logsumexp  -799.56          naive  -inf
+logsumexp  -799.56          naive  -inf.0
 ```
 
-Out-of-support values give a true `-inf`, matching the scalar `logpdf-*`
-and the device. That is the right answer downstream: `(+ -inf x)` is
-`-inf` and `(exp -inf)` is `0`, so an impossible candidate gets exactly
+Out-of-support values give a true `-inf.0`, matching the scalar `logpdf-*`
+and the device. That is the right answer downstream: `(+ -inf.0 x)` is
+`-inf.0` and `(exp -inf.0)` is `0.0`, so an impossible candidate gets exactly
 zero probability. Where `-inf` differs from a merely-large negative —
 `-inf` minus `-inf` is NaN — the NaN is honest, since the ratio of two
 impossibilities is undefined.
@@ -1988,7 +1989,9 @@ smaller case is one the generator could have made.
 - `flonum`: signed zeros, the infinities, NaN, subnormals, the largest
   double and the edges of exact integers in a double; an integer's
   inexact value; any finite double; multiples of 1/8.
-- `number`: an exact integer or a flonum.
+- `rational`: an `integer` over a positive one up to 2^128, reduced, so
+  an integer whenever the denominator shrinks to 1.
+- `number`: an exact integer, an exact rational or a flonum.
 - `(one-of x …)`, `(list-of g lo hi)`.
 
 A generator may be a distribution or a generative function. The exact
@@ -2161,11 +2164,49 @@ One caveat if it is ever done — a fault site that allocates assumes the
 heap can still allocate, so the string wants keeping as a fallback for the
 case where the fault *is* exhaustion.
 
-#### The reader has no `#x` / `#b` / `#o` literals
+#### ✅ The reader follows R7RS's number grammar — **done**
 
-`(string->number "FF" 16)` works; `#xFF` is read as a symbol and fails as
-an unbound variable. Small, self-contained, and the error message points
-nowhere useful.
+`#xFF` used to read as a symbol and fail as an unbound variable, while
+`(string->number "FF" 16)` worked. The reader read decimal integers itself
+and handed every other token to `strtod`, which also took `inf`, `nan`,
+`-inf`, `infinity` and the C hex `0x10` for numbers, and read `1e500` as an
+infinity. A program could not name a variable `+inf`.
+
+One parser now decides, for the reader and `string->number` alike, by
+R7RS §7.1.1's grammar for the real numbers:
+
+| text | reads as |
+|---|---|
+| `42`, `-7`, `1/3`, `-6/4` | exact: `42`, `-7`, `1/3`, `-3/2` |
+| `#xff`, `#b-101`, `#o17`, `#d10`, `#x3/10` | exact, in that radix |
+| `1.5`, `.5`, `1.`, `6.02e23`, `-0.0` | the nearest double (radix 10 only) |
+| `#e1.1`, `#e1.5e-3` | the exact value of the text: `11/10`, `3/2000` |
+| `#i1/3`, `#i#x3/10` | the double nearest it: `0.333…`, `0.1875` |
+| `+inf.0`, `-inf.0`, `+nan.0`, `-nan.0` | the infinities and NaN |
+| `inf`, `nan`, `-inf`, `0x10`, `1e`, `1+` | symbols |
+| `1e500`, `1/0`, `#e+inf.0` | a read error: a number with no value vxs holds |
+
+A radix and an exactness prefix may each appear once, in either order.
+`string->number`'s radix argument is a default that a prefix overrides,
+and it gives `#f` for text that is no number, but an error for `"1e500"`,
+as the reader does. R7RS §6.2.3 asks for an error on an exact constant
+past an implementation's range; vxs applies the rule to `1e500` too,
+rather than read a literal as a different number. A number below the
+smallest subnormal, `1e-400`, reads as `0.0`, which is the nearest
+double.
+
+The printer writes the infinities and NaN as `+inf.0`, `-inf.0` and
+`+nan.0`, so they read back; they printed as `inf`, `-inf` and `nan`.
+Twenty-five places in lib, demos and tests wrote `-inf` meaning an
+infinity, and now write `-inf.0`.
+
+Found on the way: a read error inside `read` escaped the subr and ended
+the whole program. It is now an error of the fiber, like a contract
+violation (still not one `guard` catches: see the open list).
+
+Guarded in layer 35, and by two properties in layer 32: an exact rational
+survives `number->string` in any radix, and any number, the infinities
+and NaN included, survives `write` and `read`.
 
 #### ✅ Arithmetic refuses non-numbers — **done**
 
@@ -2187,8 +2228,9 @@ posterior around the wrong answer.
 
 Every numeric subr now checks, via `VM::numeric_contract` — the
 fiber-state path, per the converge-downward decision above. The integer
-division family also refuses a zero divisor (`(remainder 5 0)` was `0`);
-`(/ x 0) → inf` is kept as IEEE semantics. See §3 for the behaviour as
+division family also refuses a zero divisor (`(remainder 5 0)` was `0`).
+`/` refuses an exact zero divisor too, since exact rationals came (below);
+`(/ x 0.0) → inf` is kept as IEEE semantics. See §3 for the behaviour as
 documented.
 
 #### ✅ `Rooted` — the bug class as a type
@@ -2616,14 +2658,17 @@ Found on the way, each a wrong answer given without a word:
   operations truncated their operands. They now take an integer, exact or
   inexact, and refuse anything else; an inexact operand gives an inexact
   result, as R7RS says: `(quotient 7.0 2)` is `3.0`.
-- `(inexact->exact 2.5)` was `2`. It now refuses a fraction until exact
-  rationals exist. `exact` and `inexact`, R7RS's names, are bound.
+- `(inexact->exact 2.5)` was `2`. It refused a fraction until exact
+  rationals came (below); now it is `5/2`. `exact` and `inexact`, R7RS's
+  names, are bound.
 - `(expt 2 10)` was `1024.0`. An exact base to an exact non-negative
   power is now exact.
 - `abs`, `gcd`, `lcm` and the bitwise family returned a 32-bit
   truncation of a wider result.
 - A vector as a procedure took a fixnum index only, so `([10 20 30] 1.0)`
-  gave the default where `vector-ref` gave `20`.
+  gave the default where `vector-ref` gave `20`. They agreed, taking any
+  whole number, until exact rationals; now an index is an exact integer
+  for both (below).
 
 The bitwise family is two's complement on integers of any width (SRFI
 151), so it no longer wraps at 32 bits; the u32 family is unchanged.
@@ -2714,6 +2759,87 @@ The first run of layer 32 (section 5e) found these:
 
 Each is guarded by a plain assertion at the end of layer 32.
 
+#### ✅ Exact rationals: `(/ 1 3)` is `1/3` — **done**
+
+R7RS's rule is exact in, exact out, and `/` broke it: `(/ 1 3)` was
+`0.3333333333333333`, and `(/ 6 3)` was `2.0`. A ratio is now a heap
+object holding a numerator and a denominator, two libtommath integers in
+lowest terms with the denominator above 1 (mini-mpq's layout, from GMP).
+A result whose denominator reduces to 1 is an integer, so `(/ 6 3)` is
+`2`, and `eqv?` on exact numbers is equality of value. A ratio reads and
+prints as `1/3`, in any radix from `number->string`; it is a map key by value, and
+a ratio constant (one a macro computed) compiles ahead of time too.
+
+- `+`, `-`, `*` and `/` are exact on exact operands; any flonum makes
+  the result inexact. `(/ x)` is the reciprocal. Dividing by an exact 0
+  is an error (R7RS §6.2.6); by `0.0` it is an infinity or a NaN, as
+  before.
+- `(exact 2.5)` is `5/2`, and `(exact 0.1)` is
+  `3602879701896397/36028797018963968`, the double nearest a tenth:
+  every finite flonum has an exact value. An infinity or a NaN has none.
+- Conversion to a flonum rounds to nearest, ties to even, subnormals
+  included: the quotient is carried two bits past the last place the
+  result can hold, with a sticky bit for the remainder, and rounded once.
+- `=`, `<` and the rest compare a ratio against a flonum exactly, without
+  converting either to the other's precision: `(< 1/3 0.3333333333333333)`
+  is `#f` and `(> 1/3 0.3333333333333333)` is `#t`.
+- `floor`, `ceiling`, `round` (half to even) and `truncate` of a ratio
+  are exact integers. `numerator` and `denominator` are new; of a flonum
+  they are those of its exact value, made inexact: `(numerator 0.75)` is
+  `3.0`.
+- `(expt 2 -2)` is `1/4` and `(expt 2/3 3)` is `8/27`; `(expt 0 -1)` is
+  an error. `(sqrt 9/4)` is `3/2`. `abs`, `square`, `max`, `min`, `log`
+  (of the numerator less that of the denominator, so finite for a tiny
+  ratio) and the predicates (`exact?`, `rational?`, `integer?`, `finite?`,
+  `zero?` and its siblings, which decide exactly) all know ratios. The
+  integer operations and indices refuse them.
+
+Two programs in the classic harness relied on `/` being inexact. cf
+prints continued-fraction convergents, now as exact ratios (`(3 2 3/2)`),
+and its golden output is regenerated, checked against a port to Python's
+`Fraction`. series computes π from a series; with exact terms its
+accelerated sequence has a ten-thousand-digit numerator by the tenth
+term, so `pi-summands` divides `1.0` by `n`, as SICP §3.5.3 has it.
+
+Guarded in layer 34, whose expected values come from Python's
+`fractions` (34_rationals.py), and by five rational properties in layer
+32 (the field laws, lowest terms, rounding within half a unit, the exact
+round trip of a double, the four roundings). A further 30,000 random
+conversions and comparisons, weighted to the subnormal and overflow ends
+and to exact ties, agreed with Python. demos/lda-bars times the same as
+before.
+
+#### ✅ An index is an exact integer — **done**
+
+An index or a count (`list-ref`, `vector-ref`, `substring`, `make-vector`
+and the rest that read one through `vxs_index_arg` or `vxs_count_arg`)
+took any whole number, so `(vector-ref v 1.0)` was the second element.
+That was there because `(/ 4 2)` was `2.0`, and `(substring s 0 (/ n
+2))` is a reasonable thing to write; with exact division it is `2`.
+Measured before the change with an instrumented build, a whole flonum
+was used as an index only by the tests of this very rule. R7RS asks for an exact integer, and now so does vxs: `1.0` is a
+contract violation, and so is `1/2`. A vector as a procedure is a table
+from exact integers, so `([10 20 30] 1.0)` gives the default, as a map
+gives for a missing key. The kernel compiler (lib/wgsl.scm) agrees: a
+column, a `fold-i` bound or a shared-memory length must be an exact
+integer literal, where `2.0` used to come out as WGSL that did not
+compile (`2.0u`).
+
+New beside them:
+
+- `(exact-integer-sqrt k)` gives two values, `s` and `k - s²`, for `s`
+  the largest integer whose square is at most `k` (R7RS).
+- `(integer-length n)` is the number of bits of `n` in two's complement,
+  less the sign: `0` for `0` and `-1`, `3` for `7` and `-8` (SRFI 151).
+- `(rationalize x y)` is the simplest rational within `y` of `x`
+  (R7RS): `(rationalize 3/10 1/10)` is `1/3`. Simplest means the smallest
+  denominator; vxs finds it from the continued fractions of the
+  interval's ends, iteratively, without the heap.
+
+Guarded in layers 29 and 30, and in layer 34, where Python checks the new
+three; a further 9,000 random cases agreed with it, `rationalize`'s
+against the textbook recursion.
+
 #### ⚠️ Open: found on short programs typed one line at a time
 
 These turned up when vxs ran short programs that people typed, one line at a time. Each one has a short repro.
@@ -2723,10 +2849,11 @@ None has a fix yet.
   and `(let ((yield (lambda (x) x))) (yield 5))` does too. The compiler inlines the fiber primitive `(yield)`
   even where a local binding shadows the name, so the error is silent. A query compiler lost every binding
   of its helper `yield` until the helper got another name.
-- **A read error cannot be caught.** `(guard (e (#t 'caught)) (read (open-input-string "[a")))` stops the
-  fiber: `read error at line 1, column 1: '[' is never closed`. By §3's own line, bad input is an
-  environmental error, and R7RS gives it `read-error?`. A program that reads text that someone typed must
-  check the brackets first, or read in a fiber behind `touch/or-error`.
+- **A read error cannot be caught by `guard`.** `(guard (e (#t 'caught)) (read (open-input-string "[a")))`
+  stops the fiber: `read: contract violation, read error at line 1, column 1: '[' is never closed`. By §3's
+  own line, bad input is an environmental error, and R7RS gives it `read-error?`. A program that reads text
+  that someone typed must read in a fiber behind `touch/or-error`. (Until the number-syntax work, the error
+  escaped `read` and ended the whole program.)
 - **`flip` in a generative function.** `(define-gen (coin p) (at :heads (flip p)))` then
   `(sample (coin 0.7) 1)` gives `-: contract violation, expected a number, got #t`. The sample is `#t` or
   `#f`, and the score of the choice wants `1` or `0`.
@@ -2736,7 +2863,6 @@ None has a fix yet.
 - **Common procedures are missing:** `sort`, `fold`, `string-downcase`, `string-upcase`, `string-index`,
   `string-search-forward` (`exact` is now bound). Programs wrote `string-trim`, `string-downcase`, `string-prefix?`, an
   insertion sort, `sum` and `iota` for themselves.
-- **No exact rationals.** `1/3` reads as a symbol, so it is an unbound variable.
 
 
 ### Planned
@@ -2863,9 +2989,9 @@ which is exactly the curve worth swapping in to show the surface off.
 
 #### ⚠️ Infinities and NaN reach a device, but WGSL does not promise it
 
-`-inf`, `inf` and `nan` are literals the reader already understands, and
+`-inf.0`, `+inf.0` and `+nan.0` are R7RS's literals, which the reader reads, and
 a kernel may write them — so a model saying *this configuration is
-impossible* (the rocket exploded; score it `-inf`) needs no vocabulary it
+impossible* (the rocket exploded; score it `-inf.0`) needs no vocabulary it
 would not otherwise have. WGSL has no spelling for any of them and will
 not compute one at shader-creation time, so the emitter turns each into a
 call to a helper that divides by a **runtime** `var`.

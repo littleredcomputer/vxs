@@ -269,7 +269,7 @@
 ;;--- the check: the conditional, against ratios of the joint ------------
 
 (define (normalise-logs! v)
-  (let ((m (let loop ((k 0) (m -inf))
+  (let ((m (let loop ((k 0) (m -inf.0))
              (if (< k K) (loop (+ k 1) (max m (view-ref v k))) m))))
     (let ((tot (let loop ((k 0) (s 0.0))
                  (if (< k K) (loop (+ k 1) (+ s (exp (- (view-ref v k) m)))) s))))

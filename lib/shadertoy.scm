@@ -100,7 +100,7 @@
        ;; because no fragment kernel had wanted one yet.
        ;;
        ;; They come before the kernel, which also puts the non-finite
-       ;; helpers ahead of any use of `-inf`.
+       ;; helpers ahead of any use of `-inf.0`.
        ;;
        ;; NOT, however, because "WGSL has no forward declarations", which
        ;; this comment used to say and which lib/stat.wgsl disproves in the

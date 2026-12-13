@@ -64,7 +64,7 @@
         (form (list 'integer-in lo hi)))
     (make-dist form
                (lambda (k) (+ lo (random-below k n)))
-               (lambda (v) (if (and (exact-integer? v) (<= lo v hi)) (- (log n)) -inf))
+               (lambda (v) (if (and (exact-integer? v) (<= lo v hi)) (- (log n)) -inf.0))
                (unsupported 'fill form)
                (unsupported 'sum form))))
 
@@ -80,7 +80,7 @@
                (lambda (v)
                  (if (and (exact-integer? v) (<= 0 v) (< v (length ws)))
                      (- (log (list-ref ws v)) (log total))
-                     -inf))
+                     -inf.0))
                (unsupported 'fill form)
                (unsupported 'sum form))))
 
@@ -141,7 +141,7 @@
                  (if (and (exact-integer? v) (in? v))
                      (log (/ (apply + (map (lambda (p) (* (car p) (part-probability p v))) parts))
                              total))
-                     -inf))
+                     -inf.0))
                (unsupported 'fill form)
                (unsupported 'sum form))))
 
@@ -164,17 +164,12 @@
 
 (define (negative-choice) (= 1 (at :sign (integer-in 0 1))))
 
-;; Spelled out: the reader takes +inf and nan for numbers (strtod reads
-;; them), so they cannot be names. Reader decision 11 is still open.
-(define positive-infinity (/ 1.0 0.0))
-(define not-a-number (- positive-infinity positive-infinity))
-
 ;; Doubles that have broken numeric code before: signed zeros, the
 ;; infinities and NaN, the smallest subnormal, the largest subnormal and the
 ;; smallest normal, the largest finite, the edges of exact integers in a
 ;; double, a half past 2^52, and the fixnum and 32-bit edges.
 (define flonum-specials
-  (list 0.0 -0.0 1.0 -1.0 0.5 -0.5 positive-infinity (- positive-infinity) not-a-number
+  (list 0.0 -0.0 1.0 -1.0 0.5 -0.5 +inf.0 -inf.0 +nan.0
         5e-324 -5e-324 2.225073858507201e-308 2.2250738585072014e-308
         1.7976931348623157e308 -1.7976931348623157e308
         9007199254740992.0 9007199254740994.0 -9007199254740992.0
@@ -197,11 +192,18 @@
     (else (* 0.125 (inexact (at :eighths (integer-in -1000 1000)))))))
 (define flonum (flonums))
 
-;; A number: an exact integer or a double, equally often.
+;; An exact rational: an integer over a positive integer, reduced, so an
+;; integer about as often as its denominator shrinks to 1.
+(define-gen (rationals)
+  (/ (at :numerator integer) (at :denominator (integer-between 1 (expt 2 128)))))
+(define rational (rationals))
+
+;; A number: an exact integer, an exact rational or a double.
 (define-gen (numbers)
-  (if (= 0 (at :family (weighted 1 1)))
-      (at :integer integer)
-      (at :flonum flonum)))
+  (case (at :family (weighted 1 1 1))
+    ((0) (at :integer integer))
+    ((1) (at :rational rational))
+    (else (at :flonum flonum))))
 (define number (numbers))
 
 ;; (list-of g lo hi): a list of lo to hi values from g.
@@ -246,7 +248,7 @@
 ;; Whether d can produce v at all.
 (define (possible? d v)
   (let ((s (d:score d v)))
-    (and (= s s) (> s (- positive-infinity)))))
+    (and (= s s) (> s -inf.0))))
 
 ;; The stepper behind every case, drawing and replaying alike. At each
 ;; address it takes the value `choices` holds there, if d can produce it;

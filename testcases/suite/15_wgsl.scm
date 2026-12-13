@@ -546,7 +546,7 @@
 (assert-equal "nor is a computed one" :f32 (wgsl-type '(log (* 0.0 time)) E))
 
 ;;--- a non-finite literal becomes a call --------------------------------
-;; The reader already reads -inf, inf and nan as numbers, so a kernel
+;; The reader reads -inf.0, +inf.0 and +nan.0 as numbers (R7RS), so a kernel
 ;; spells them the way Scheme does. WGSL has no spelling for any of them
 ;; and will not compute one at shader-creation time, so this is where they
 ;; stop being literals: each becomes a helper that divides by a runtime
@@ -557,12 +557,12 @@
 ;; not otherwise have.
 
 (assert-equal "negative infinity emits a runtime helper"
-              "neg_inf()" (wgsl-code '-inf '()))
-(assert-equal "positive infinity too" "pos_inf()" (wgsl-code 'inf '()))
-(assert-equal "and NaN"               "nan_f32()" (wgsl-code 'nan '()))
-(assert-equal "they are still scalars" :f32 (wgsl-type '-inf '()))
+              "neg_inf()" (wgsl-code '-inf.0 '()))
+(assert-equal "positive infinity too" "pos_inf()" (wgsl-code '+inf.0 '()))
+(assert-equal "and NaN"               "nan_f32()" (wgsl-code '+nan.0 '()))
+(assert-equal "they are still scalars" :f32 (wgsl-type '-inf.0 '()))
 (assert-equal "and compose like any other value"
-              "(time + neg_inf())" (wgsl-code '(+ time -inf) E))
+              "(time + neg_inf())" (wgsl-code '(+ time -inf.0) E))
 (assert-equal "an ordinary literal is untouched" "2.5" (wgsl-code '2.5 '()))
 
 ;; The helpers must be DEFINED wherever they are called, and before it —

@@ -201,13 +201,13 @@
 ;; is nan rather than -inf, and (* 0.0 nan) is nan -- so the wrong answer
 ;; would be a finite-looking nan instead of an impossible point.
 (assert-equal "gamma scores -inf below its support, not nan"
-              -inf (logpdf-gamma -1.0 2.0 1.5))
+              -inf.0 (logpdf-gamma -1.0 2.0 1.5))
 (assert-equal "and at zero"
-              -inf (logpdf-gamma 0.0 1.0 1.5))
+              -inf.0 (logpdf-gamma 0.0 1.0 1.5))
 (assert-equal "beta scores -inf outside [0,1]"
-              -inf (logpdf-beta 1.5 2.0 3.0))
+              -inf.0 (logpdf-beta 1.5 2.0 3.0))
 (assert-equal "and at an endpoint, by the convention above"
-              -inf (logpdf-beta 0.0 1.0 1.0))
+              -inf.0 (logpdf-beta 0.0 1.0 1.0))
 
 ;; Reconciling the two copies meant choosing between them where they
 ;; disagreed, and they did: lib/stat.wgsl tested for NaN and this file did
@@ -215,16 +215,13 @@
 ;; judged inside the support, and receives a finite log-density — a real
 ;; number for a value that is not one. The host gained the check.
 (assert-true "a NaN is not scored as though it were inside the support"
-             ;; `nan` itself reads as a numeric literal here, so the value
-             ;; needs a name that is a symbol.
-             (let ((not-a-number (/ 0.0 0.0)))
-               (not (= (logpdf-uniform not-a-number 0.0 1.0)
-                       (logpdf-uniform 0.5 0.0 1.0)))))
+             (not (= (logpdf-uniform +nan.0 0.0 1.0)
+                     (logpdf-uniform 0.5 0.0 1.0))))
 (assert-equal "while an ordinary value is unaffected"
               (log 1.0) (logpdf-uniform 0.5 0.0 1.0))
 
 ;;--- -inf survives the crossing -----------------------------------------
-;; The host reads `-inf` as a literal. WGSL has no spelling for one and
+;; The host reads `-inf.0` as a literal. WGSL has no spelling for one and
 ;; refuses to compute one at shader-creation time — `log(0.0)` and
 ;; `-1.0 / 0.0` are both const-expressions whose value cannot be
 ;; represented — so lib/wgsl.scm emits the literal as a call to a helper
@@ -1123,14 +1120,14 @@
 ;; Off-support is -inf, as it is for every other density here: an index
 ;; outside the table is impossible, not merely unlikely.
 (assert-true "an index outside the table is impossible, not unlikely"
-             (and (= (logpdf-categorical 4 cw) -inf)
-                  (= (logpdf-categorical -1 cw) -inf)))
+             (and (= (logpdf-categorical 4 cw) -inf.0)
+                  (= (logpdf-categorical -1 cw) -inf.0)))
 ;; A zero weight is a category that cannot occur, which is different from
 ;; one that occurs rarely, and log 0 says so.
 (assert-true "so is a category with no weight"
              (let ((z (bytes-view (make-bytes (* 2 8)) :f64)))
                (view-set! z 0 0.0) (view-set! z 1 1.0)
-               (= (logpdf-categorical 0 z) -inf)))
+               (= (logpdf-categorical 0 z) -inf.0)))
 ;; Every draw must be a usable index. The sampler clamps to the last
 ;; positive weight rather than walking off the end.
 (assert-true "every draw is an index into the table"

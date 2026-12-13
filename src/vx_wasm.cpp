@@ -2194,7 +2194,7 @@ const char *vxs_eval_json(const char *code) {
     } else {
       Value rv = outcome.result;
       std::string formatted = g_vm->format_value(rv);
-      std::string type_name = vxs_is_exact_integer(rv) ? "integer" :
+      std::string type_name = vxs_is_exact_integer(rv) ? "integer" : Heap::is_ratio(rv) ? "rational" :
                               rv.is_double() ? "real" :
                               rv.is_symbol() ? "symbol" :
                               rv.is_bool() ? "boolean" :

@@ -270,6 +270,9 @@ static std::string emit_value_expr(VM &compile_vm, Value v, const std::vector<Ob
     if (std::isnan(d)) out << "Value::from_double(std::numeric_limits<double>::quiet_NaN())";
     else if (std::isinf(d)) out << "Value::from_double(" << (d < 0 ? "-" : "") << "std::numeric_limits<double>::infinity())";
     else out << "Value::from_double(" << std::setprecision(17) << d << ")";
+  } else if (Heap::is_ratio(v)) {
+    // A ratio constant (one a macro computed, say), rebuilt from its text.
+    out << "vxs_ratio_from_text(vm, \"" << compile_vm.format_value(v) << "\")";
   } else if (Heap::is_bignum(v)) {
     // A bignum literal, rebuilt from its digits when the program starts.
     out << "[&] { Value b; vxs_parse_integer(vm, \"" << vxs_bignum_to_string(vxs_mp(v), 10)

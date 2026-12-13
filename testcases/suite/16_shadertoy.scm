@@ -116,7 +116,7 @@
              (string-contains? (shadertoy '(vec3 (shadertoy-probe time) 0 0))
                                "fn shadertoy_probe("))
 (assert-true "and the non-finite helpers do too, since a literal calls one"
-             (string-contains? (shadertoy '(vec3 -inf 0 0)) "fn neg_inf("))
+             (string-contains? (shadertoy '(vec3 -inf.0 0 0)) "fn neg_inf("))
 
 ;; Declared BEFORE the kernel, because WGSL has no forward declarations.
 ;; A definition that arrived after its use would compile here and fail

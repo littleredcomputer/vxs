@@ -52,8 +52,8 @@
 (assert-true "its score is finite across its support"
              (let loop ((v -5)) (or (> v 1000) (and (finite? (d:score d v)) (loop (+ v 1))))))
 (assert-true "and -inf outside it"
-             (and (= (d:score d -6) (- positive-infinity)) (= (d:score d 1001) (- positive-infinity))
-                  (= (d:score d 2.0) (- positive-infinity))))
+             (and (= (d:score d -6) -inf.0) (= (d:score d 1001) -inf.0)
+                  (= (d:score d 2.0) -inf.0)))
 (assert-true "its probabilities sum to 1"
              (< (abs (- 1.0 (let loop ((v -5) (acc 0.0)) (if (> v 1000) acc (loop (+ v 1) (+ acc (exp (d:score d v))))))))
                 1e-9))

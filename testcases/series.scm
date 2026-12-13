@@ -32,8 +32,8 @@
 
 (newline)
 
-(define (pi-summands n)
-  (cons-stream (/ n)
+(define (pi-summands n)                          ; 1.0 as in SICP: (/ n) is exact now
+  (cons-stream (/ 1.0 n)
 	       (stream-map - (pi-summands (+ n 2)))))
 
 (define pi-stream

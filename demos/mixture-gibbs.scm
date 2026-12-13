@@ -73,7 +73,7 @@
   (let per-point ((i 0))
     (if (< i N)
         (let ((y (view-ref ys i)))
-          (let weigh ((c 0) (best -inf))
+          (let weigh ((c 0) (best -inf.0))
             (if (< c K)
                 (let ((l (logpdf-normal y (view-ref mu c) SIGMA)))
                   (view-set! lw c l)

@@ -26,7 +26,12 @@ static inline uint16_t read_u16(const uint8_t *&ip) {
 // implemented in the standard library rather than by hand here. Strictly
 // better than a fixed setprecision: no trailing noise digits, and no risk
 // of printing too few digits to round-trip.
+//
+// The infinities and NaN print as R7RS writes them, +inf.0, -inf.0 and
+// +nan.0, which read back; to_chars's inf and nan read as symbols.
 static std::string format_double(double d) {
+  if (std::isnan(d)) return "+nan.0";
+  if (std::isinf(d)) return d > 0 ? "+inf.0" : "-inf.0";
   char buf[32];
   auto res = std::to_chars(buf, buf + sizeof(buf), d);
   std::string s(buf, res.ptr);
@@ -56,6 +61,8 @@ static std::string format_double(double d) {
 // shows precision that is not there, and invites comparing host and
 // device values digit by digit past the point where they can agree.
 static std::string format_float(float x) {
+  if (std::isnan(x)) return "+nan.0";
+  if (std::isinf(x)) return x > 0 ? "+inf.0" : "-inf.0";
   char buf[32];
   auto res = std::to_chars(buf, buf + sizeof(buf), x);
   std::string s(buf, res.ptr);
@@ -205,6 +212,9 @@ std::string VM::format_value(Value v) const {
       }
       case ObjType::Bignum:
         return vxs_bignum_to_string(&obj->as<ObjBignum>()->z, 10);
+      case ObjType::Ratio:
+        return vxs_bignum_to_string(&obj->as<ObjRatio>()->num, 10) + "/" +
+               vxs_bignum_to_string(&obj->as<ObjRatio>()->den, 10);
       case ObjType::Bytes: {
         ObjBytes *b = obj->as<ObjBytes>();
         return "#<bytes " + std::to_string(b->data.size()) + " " +
@@ -413,6 +423,7 @@ void Heap::blacken_obj(Obj *obj) {
     case ObjType::Handle:
     case ObjType::Bytes:
     case ObjType::Bignum:
+    case ObjType::Ratio:
       // Leaf objects - no child references
       break;
     // Reaching a corpse from the MARK phase is itself the diagnosis:
@@ -1559,6 +1570,94 @@ void vxs_double_to_mp(double d, mp_int *out) {
   if (d < 0) mp_ok(mp_neg(out, out));
 }
 
+// num/den reduced: see vx_vm.h.
+Value vxs_make_ratio(VM &vm, mp_int *num, mp_int *den) {
+  assert(!mp_iszero(den));
+  if (mp_isneg(den)) {
+    mp_ok(mp_neg(num, num));
+    mp_ok(mp_neg(den, den));
+  }
+  MpTemp g;
+  mp_ok(mp_gcd(num, den, &g.z));
+  if (mp_cmp_d(&g.z, 1) != MP_EQ) {
+    mp_ok(mp_div(num, &g.z, num, nullptr));
+    mp_ok(mp_div(den, &g.z, den, nullptr));
+  }
+  if (mp_cmp_d(den, 1) == MP_EQ) return vxs_from_mp(vm, num);
+  return vm.heap.make_ratio(num, den);
+}
+
+// The double nearest num/den, den > 0. The quotient is carried to at least
+// two bits below the last place the result can hold (53 bits below its
+// leading bit, or 2^-1074 in the subnormal range), with a sticky bit for
+// any remainder, and rounded once, half to even.
+double vxs_ratio_to_double(const mp_int *num, const mp_int *den) {
+  if (mp_iszero(num)) return 0.0;
+  const bool neg = mp_isneg(num);
+  MpTemp a;
+  mp_ok(mp_abs(num, &a.z));
+  // num/den lies in [2^(e-1), 2^(e+1)).
+  const int e = mp_count_bits(&a.z) - mp_count_bits(den);
+  if (e > 1025) return neg ? -HUGE_VAL : HUGE_VAL;
+  if (e < -1076) return neg ? -0.0 : 0.0;  // below half of 2^-1074
+  // The last place, for the smaller leading bit, two guard bits below it.
+  const int ulp_guess = std::max(e - 1 - 52, -1074);
+  const int k = 2 - ulp_guess;  // q = floor(num * 2^k / den)
+  MpTemp q, r, scaled;
+  if (k >= 0) {
+    mp_ok(mp_mul_2d(&a.z, k, &scaled.z));
+    mp_ok(mp_div(&scaled.z, den, &q.z, &r.z));
+  } else {
+    mp_ok(mp_mul_2d(den, -k, &scaled.z));
+    mp_ok(mp_div(&a.z, &scaled.z, &q.z, &r.z));
+  }
+  const bool sticky = !mp_iszero(&r.z);
+  // The value is q * 2^-k (plus less than one unit of that), leading bit
+  // at 2^lead; the last place it may keep is 2^ulp.
+  const int lead = mp_count_bits(&q.z) - 1 - k;
+  const int ulp = std::max(lead - 52, -1074);
+  const int drop = ulp + k;  // low bits of q below the last place: >= 2
+  MpTemp low, kept;
+  mp_ok(mp_div_2d(&q.z, drop, &kept.z, &low.z));
+  uint64_t m = mp_get_mag_u64(&kept.z);
+  MpTemp half;
+  mp_ok(mp_2expt(&half.z, drop - 1));
+  const int c = mp_cmp(&low.z, &half.z);
+  if (c == MP_GT || (c == MP_EQ && (sticky || (m & 1)))) ++m;  // may reach 2^53: exact
+  const double x = std::ldexp(static_cast<double>(m), ulp);
+  return neg ? -x : x;
+}
+
+// The exact value of a finite double.
+Value vxs_double_to_exact(VM &vm, double d) {
+  assert(std::isfinite(d));
+  if (d == std::floor(d)) {
+    if (std::fabs(d) < 140737488355328.0) return Value::from_int(static_cast<int64_t>(d));
+    MpTemp z;
+    vxs_double_to_mp(d, &z.z);
+    return vxs_from_mp(vm, &z.z);
+  }
+  int e;
+  const double f = std::frexp(d, &e);  // d = f * 2^e, |f| in [0.5, 1)
+  // d = m / 2^(53 - e), with m a 53-bit integer, and 53 - e > 0 since d
+  // has a fraction.
+  MpTemp num, den;
+  mp_set_i64(&num.z, static_cast<int64_t>(std::ldexp(f, 53)));
+  mp_ok(mp_2expt(&den.z, 53 - e));
+  return vxs_make_ratio(vm, &num.z, &den.z);
+}
+
+// "num/den" in radix 10, as the ahead-of-time compiler writes a ratio
+// constant (main.cpp).
+Value vxs_ratio_from_text(VM &vm, const char *text) {
+  std::string_view t(text);
+  const size_t slash = t.find('/');
+  MpTemp num, den;
+  mp_ok(mp_read_radix(&num.z, std::string(t.substr(0, slash)).c_str(), 10));
+  mp_ok(mp_read_radix(&den.z, std::string(t.substr(slash + 1)).c_str(), 10));
+  return vxs_make_ratio(vm, &num.z, &den.z);
+}
+
 // Digits in radix 2..36, lower case, as number->string writes them.
 std::string vxs_bignum_to_string(const mp_int *z, int radix) {
   int size = 0;
@@ -1597,6 +1696,183 @@ bool vxs_parse_integer(VM &vm, std::string_view text, int radix, Value &out) {
   return true;
 }
 
+// The largest result a shift or a power may ask for: 2^27 bits, 16 MB. Past
+// it the answer is refused rather than computed, because libtommath cannot
+// report running out of memory as anything but a failure.
+constexpr int64_t kMaxBignumBits = int64_t{1} << 27;
+
+// R7RS 7.1.1's <number>, for the real numbers: what the reader reads and
+// string->number converts, by one definition.
+//
+//   prefix    #x #b #o #d (radix), #e #i (exactness), at most one of each,
+//             in either order; a radix argument is only the default
+//   integer   [sign] digits                     exact, any size
+//   ratio     [sign] digits/digits              exact, reduced
+//   decimal   [sign] digits[.digits][e[sign]digits], or .digits..., in
+//             radix 10 only: inexact, the nearest double
+//   infnan    +inf.0 -inf.0 +nan.0 -nan.0       the sign is required
+//
+// Case does not matter in digits, prefixes and the exponent marker. #e of
+// a decimal is the exact value of the text, so #e1.1 is 11/10, not the
+// exact value of the double nearest 1.1; #i of an integer or a ratio is
+// the double nearest it.
+//
+// Anything else is no number, so inf, nan, -inf, 1e and 0x10 are
+// symbols (strtod used to read the first three, and hex); and text that
+// is a number but has no value vxs can hold is an error, with `why`
+// saying so: 1e500 (no double; R7RS's rule for exact constants, 6.2.3,
+// in spirit), 1/0, #e+inf.0, and #e1e100000000 (past kMaxBignumBits).
+NumberSyntax vxs_parse_number(VM &vm, std::string_view text, int radix, Value &out, std::string &why) {
+  if (text.empty()) return NumberSyntax::None;
+  {
+    // The common case, a symbol, decided by its first character.
+    const int c = std::tolower(static_cast<unsigned char>(text[0]));
+    const bool digit0 = (c >= '0' && c <= '9') || (radix > 10 && c >= 'a' && c < 'a' + radix - 10);
+    if (!(digit0 || c == '+' || c == '-' || c == '.' || c == '#')) return NumberSyntax::None;
+  }
+  char exactness = 0;
+  bool radix_given = false;
+  size_t i = 0;
+  while (i < text.size() && text[i] == '#') {
+    if (i + 1 >= text.size()) return NumberSyntax::None;
+    const char c = static_cast<char>(std::tolower(static_cast<unsigned char>(text[i + 1])));
+    if (c == 'x' || c == 'b' || c == 'o' || c == 'd') {
+      if (radix_given) return NumberSyntax::None;
+      radix_given = true;
+      radix = c == 'x' ? 16 : c == 'b' ? 2 : c == 'o' ? 8 : 10;
+    } else if (c == 'e' || c == 'i') {
+      if (exactness) return NumberSyntax::None;
+      exactness = c;
+    } else {
+      return NumberSyntax::None;
+    }
+    i += 2;
+  }
+  const std::string_view r = text.substr(i);
+  if (r.empty()) return NumberSyntax::None;
+
+  // An inexact result: refused past the largest double, under #e too.
+  auto inexact = [&](double d) -> NumberSyntax {
+    if (std::isinf(d)) {
+      why = "is beyond the largest double";
+      return NumberSyntax::Unrepresentable;
+    }
+    out = Value::from_double(d);
+    return NumberSyntax::Number;
+  };
+
+  if (r == "+inf.0" || r == "-inf.0" || r == "+nan.0" || r == "-nan.0") {
+    if (exactness == 'e') {
+      why = "has no exact value";
+      return NumberSyntax::Unrepresentable;
+    }
+    out = Value::from_double(r[1] == 'i' ? (r[0] == '-' ? -HUGE_VAL : HUGE_VAL)
+                                         : std::numeric_limits<double>::quiet_NaN());
+    return NumberSyntax::Number;
+  }
+
+  auto digit = [radix](char ch) {
+    const int c = std::tolower(static_cast<unsigned char>(ch));
+    const int d = (c >= '0' && c <= '9') ? c - '0' : (c >= 'a' && c <= 'z') ? c - 'a' + 10 : 99;
+    return d < radix;
+  };
+  size_t k = 0;
+  const bool neg = r[0] == '-';
+  if (r[0] == '+' || r[0] == '-') k = 1;
+  const size_t int_start = k;
+  while (k < r.size() && digit(r[k])) ++k;
+  const size_t int_end = k;
+
+  // An integer.
+  if (k == r.size()) {
+    if (int_end == int_start) return NumberSyntax::None;
+    Value v;
+    vxs_parse_integer(vm, r, radix, v);
+    if (exactness != 'i') {
+      out = v;
+      return NumberSyntax::Number;
+    }
+    return inexact(v.is_int() ? static_cast<double>(v.as_int()) : vxs_bignum_to_double(vxs_mp(v)));
+  }
+
+  // A ratio.
+  if (r[k] == '/') {
+    if (int_end == int_start) return NumberSyntax::None;
+    const size_t den_start = ++k;
+    while (k < r.size() && digit(r[k])) ++k;
+    if (k != r.size() || k == den_start) return NumberSyntax::None;
+    MpTemp n, d;
+    mp_ok(mp_read_radix(&n.z, std::string(r.substr(int_start, int_end - int_start)).c_str(), radix));
+    mp_ok(mp_read_radix(&d.z, std::string(r.substr(den_start)).c_str(), radix));
+    if (neg) mp_ok(mp_neg(&n.z, &n.z));
+    if (mp_iszero(&d.z)) {
+      why = "has a zero denominator";
+      return NumberSyntax::Unrepresentable;
+    }
+    if (exactness == 'i') return inexact(vxs_ratio_to_double(&n.z, &d.z));
+    out = vxs_make_ratio(vm, &n.z, &d.z);
+    return NumberSyntax::Number;
+  }
+
+  // A decimal: radix 10 only.
+  if (radix != 10) return NumberSyntax::None;
+  size_t frac_start = k, frac_end = k;
+  if (r[k] == '.') {
+    frac_start = ++k;
+    while (k < r.size() && digit(r[k])) ++k;
+    frac_end = k;
+  }
+  if (int_end == int_start && frac_end == frac_start) return NumberSyntax::None;
+  int64_t expo = 0;
+  if (k < r.size() && (r[k] == 'e' || r[k] == 'E')) {
+    ++k;
+    bool eneg = false;
+    if (k < r.size() && (r[k] == '+' || r[k] == '-')) eneg = r[k++] == '-';
+    const size_t exp_start = k;
+    while (k < r.size() && digit(r[k])) {
+      if (expo < (int64_t{1} << 40)) expo = expo * 10 + (r[k] - '0');  // saturates: past any limit
+      ++k;
+    }
+    if (k == exp_start) return NumberSyntax::None;
+    if (eneg) expo = -expo;
+  }
+  if (k != r.size()) return NumberSyntax::None;
+
+  if (exactness == 'e') {
+    // digits * 10^(expo - number of fraction digits), exactly.
+    MpTemp m, p;
+    std::string digits(r.substr(int_start, int_end - int_start));
+    digits += r.substr(frac_start, frac_end - frac_start);
+    mp_ok(mp_read_radix(&m.z, digits.c_str(), 10));
+    if (neg) mp_ok(mp_neg(&m.z, &m.z));
+    if (mp_iszero(&m.z)) {
+      out = Value::from_int(0);
+      return NumberSyntax::Number;
+    }
+    const int64_t scale = expo - static_cast<int64_t>(frac_end - frac_start);
+    const int64_t magnitude = scale < 0 ? -scale : scale;
+    // log2(10) < 3.33: 10^magnitude has under 3.33 * magnitude bits.
+    if (static_cast<double>(magnitude) * 3.33 + mp_count_bits(&m.z) > static_cast<double>(kMaxBignumBits)) {
+      why = "is past the 2^27 bits an exact number may have";
+      return NumberSyntax::Unrepresentable;
+    }
+    mp_set_u32(&p.z, 10);
+    mp_ok(mp_expt_n(&p.z, static_cast<int>(magnitude), &p.z));
+    if (scale >= 0) {
+      mp_ok(mp_mul(&m.z, &p.z, &m.z));
+      out = vxs_from_mp(vm, &m.z);
+    } else {
+      out = vxs_make_ratio(vm, &m.z, &p.z);
+    }
+    return NumberSyntax::Number;
+  }
+  // strtod rounds correctly; the grammar above has already refused what
+  // it would accept beyond R7RS (hex, inf, nan, leading space). It wants
+  // a terminated copy.
+  const std::string copy(r);
+  return inexact(std::strtod(copy.c_str(), nullptr));
+}
+
 // --- eqv? and equal? (R7RS 6.1) -------------------------------------
 // eqv? is true when no program could tell its arguments apart. Every
 // immediate value has exactly one representation (fixnums are canonical,
@@ -1611,7 +1887,12 @@ static inline bool values_eqv(Value a, Value b) {
   if (a.raw == b.raw) return true;
   // Two bignums are eqv? when their values are; by the fixnum invariant a
   // bignum is never eqv? to a fixnum.
-  return Heap::is_bignum(a) && Heap::is_bignum(b) && mp_cmp(vxs_mp(a), vxs_mp(b)) == MP_EQ;
+  if (Heap::is_bignum(a) && Heap::is_bignum(b)) return mp_cmp(vxs_mp(a), vxs_mp(b)) == MP_EQ;
+  if (Heap::is_ratio(a) && Heap::is_ratio(b)) {
+    const ObjRatio *x = a.as_ptr<ObjRatio>(), *y = b.as_ptr<ObjRatio>();
+    return mp_cmp(&x->num, &y->num) == MP_EQ && mp_cmp(&x->den, &y->den) == MP_EQ;
+  }
+  return false;
 }
 
 // equal?: eqv?, extended through pairs, vectors, strings and bytevectors.
@@ -1666,8 +1947,39 @@ static Value exact_arith(VM &vm, Value a, Value b, ArithOp op) {
   return vxs_from_mp(vm, &r.z);
 }
 
+// a op b for exact numbers, at least one a ratio: n/d op m/e over d*e.
+static Value rational_arith(VM &vm, Value a, Value b, ArithOp op) {
+  MpTemp ant, adt, bnt, bdt, n, d, t;
+  const mp_int *an, *ad, *bn, *bd;
+  vxs_as_ratio(a, an, ad, ant, adt);
+  vxs_as_ratio(b, bn, bd, bnt, bdt);
+  if (op == ArithOp::Mul) {
+    mp_ok(mp_mul(an, bn, &n.z));
+  } else {
+    mp_ok(mp_mul(an, bd, &n.z));
+    mp_ok(mp_mul(bn, ad, &t.z));
+    mp_ok(op == ArithOp::Add ? mp_add(&n.z, &t.z, &n.z) : mp_sub(&n.z, &t.z, &n.z));
+  }
+  mp_ok(mp_mul(ad, bd, &d.z));
+  return vxs_make_ratio(vm, &n.z, &d.z);
+}
+
+// a / b for exact numbers, b not zero.
+static Value rational_div(VM &vm, Value a, Value b) {
+  if (a.is_int() && b.is_int() && a.as_int() % b.as_int() == 0)
+    return vxs_integer(vm, a.as_int() / b.as_int());  // -2^47 / -1 leaves the fixnums
+  MpTemp ant, adt, bnt, bdt, n, d;
+  const mp_int *an, *ad, *bn, *bd;
+  vxs_as_ratio(a, an, ad, ant, adt);
+  vxs_as_ratio(b, bn, bd, bnt, bdt);
+  mp_ok(mp_mul(an, bd, &n.z));
+  mp_ok(mp_mul(ad, bn, &d.z));
+  return vxs_make_ratio(vm, &n.z, &d.z);
+}
+
 static Value num_arith(VM &vm, Value a, Value b, ArithOp op) {
   if (vxs_is_exact_integer(a) && vxs_is_exact_integer(b)) return exact_arith(vm, a, b, op);
+  if (vxs_is_exact(a) && vxs_is_exact(b)) return rational_arith(vm, a, b, op);
   double x = vxs_as_num(a), y = vxs_as_num(b);
   return Value::from_double(op == ArithOp::Add ? x + y : op == ArithOp::Sub ? x - y : x * y);
 }
@@ -1718,6 +2030,12 @@ static Value arith_fold(VM &vm, uint32_t argc, Value *args, ArithOp op, const ch
 
 static Value exact_negate(VM &vm, Value a) {
   if (a.is_int()) return vxs_integer(vm, -a.as_int());
+  if (Heap::is_ratio(a)) {
+    MpTemp n, d;
+    mp_ok(mp_neg(&a.as_ptr<ObjRatio>()->num, &n.z));
+    mp_ok(mp_copy(&a.as_ptr<ObjRatio>()->den, &d.z));
+    return vxs_make_ratio(vm, &n.z, &d.z);
+  }
   MpTemp r;
   mp_ok(mp_neg(vxs_mp(a), &r.z));
   return vxs_from_mp(vm, &r.z);
@@ -1726,11 +2044,139 @@ static Value exact_negate(VM &vm, Value a) {
 // The order of two numbers: -1, 0 or 1, or 2 if either is a NaN.
 //
 // Two immediates compare as doubles, which is exact: every fixnum is one.
-// A bignum and a flonum compare in the exact direction. R7RS asks that =
+// Two exact numbers compare exactly, and so do an exact one and a flonum,
+// in the exact direction. R7RS asks that =
 // and < be transitive and points out that converting to inexact is not:
 // with big = 2^1000, (= (- (inexact big) 1) (inexact big)) and
 // (= (inexact big) (+ big 1)) would both hold. The flonum is converted
 // instead, which is exact for a finite one.
+// --- rationalize (R7RS 6.2.6) ---------------------------------------------
+
+// A finite double as n/d, d > 0, not necessarily reduced; no allocation.
+static void double_to_mp_ratio(double x, mp_int *n, mp_int *d) {
+  int e;
+  const double f = std::frexp(x, &e);  // x = f * 2^e, |f| in [0.5, 1)
+  mp_set_i64(n, static_cast<int64_t>(std::ldexp(f, 53)));
+  mp_set_u32(d, 1);
+  const int k = e - 53;
+  if (k >= 0) mp_ok(mp_mul_2d(n, k, n));
+  else mp_ok(mp_mul_2d(d, -k, d));
+}
+
+// An exact number or a finite double as n/d, d > 0.
+static void rational_parts(Value v, mp_int *n, mp_int *d) {
+  if (v.is_double()) {
+    double_to_mp_ratio(v.as_double(), n, d);
+    return;
+  }
+  MpTemp nt, dt;
+  const mp_int *pn, *pd;
+  vxs_as_ratio(v, pn, pd, nt, dt);
+  mp_ok(mp_copy(pn, n));
+  mp_ok(mp_copy(pd, d));
+}
+
+// The simplest rational in [pn/pd, qn/qd], 0 < p <= q, denominators
+// positive: the one with the smallest denominator, which is unique. The two
+// ends' continued fractions are taken together while they agree; where
+// they part, the simplest term between them ends it. Overwrites its
+// arguments. Iterative, since a continued fraction can be long.
+static void simplest_rational(mp_int *pn, mp_int *pd, mp_int *qn, mp_int *qd,
+                              mp_int *outn, mp_int *outd) {
+  std::vector<std::unique_ptr<MpTemp>> terms;
+  MpTemp a, r, b, t;
+  for (;;) {
+    mp_ok(mp_div(pn, pd, &a.z, &r.z));  // a = floor(p): p is positive
+    terms.push_back(std::make_unique<MpTemp>());
+    mp_int *term = &terms.back()->z;
+    if (mp_iszero(&r.z)) {  // p is an integer: p itself
+      mp_ok(mp_copy(&a.z, term));
+      break;
+    }
+    mp_ok(mp_div(qn, qd, &b.z, nullptr));
+    if (mp_cmp(&a.z, &b.z) == MP_LT) {  // an integer lies in (p, q]
+      mp_ok(mp_add_d(&a.z, 1, term));
+      break;
+    }
+    mp_ok(mp_copy(&a.z, term));
+    // p, q := 1/(q - a), 1/(p - a): q - a = (qn - a qd)/qd, p - a = r/pd.
+    mp_ok(mp_mul(&a.z, qd, &t.z));
+    mp_ok(mp_sub(qn, &t.z, &t.z));
+    mp_exch(pn, qd);  // pn = qd
+    mp_exch(qn, pd);  // qn = pd
+    mp_ok(mp_copy(&t.z, pd));
+    mp_ok(mp_copy(&r.z, qd));
+  }
+  // Fold back: x = t_i + 1/x, so (n, d) := (t_i n + d, n).
+  mp_ok(mp_copy(&terms.back()->z, outn));
+  mp_set_u32(outd, 1);
+  for (size_t i = terms.size() - 1; i-- > 0;) {
+    mp_ok(mp_mul(&terms[i]->z, outn, &t.z));
+    mp_ok(mp_add(&t.z, outd, &t.z));
+    mp_exch(outn, outd);
+    mp_exch(outn, &t.z);
+  }
+}
+
+static int mp_sign_of(int c) { return c == MP_LT ? -1 : c == MP_GT ? 1 : 0; }
+
+enum class Rounding { Floor, Ceiling, Truncate, Round };
+
+// The log of a positive exact integer of any size: past 1000 bits, of its
+// top 64 bits, plus the shift times log 2.
+static double mp_log(const mp_int *z) {
+  const int bits = mp_count_bits(z);
+  if (bits <= 1000) return std::log(vxs_bignum_to_double(z));
+  const int shift = bits - 64;
+  MpTemp top;
+  mp_ok(mp_div_2d(z, shift, &top.z, nullptr));
+  return std::log(vxs_bignum_to_double(&top.z)) + shift * std::log(2.0);
+}
+
+// A ratio rounded to an integer. mp_div truncates toward zero, leaving a
+// remainder with the numerator's sign; floor, ceiling and round adjust
+// from there, round taking a half to even.
+static Value ratio_round(VM &vm, Value v, Rounding mode) {
+  const ObjRatio *r = v.as_ptr<ObjRatio>();
+  MpTemp q, rem;
+  mp_ok(mp_div(&r->num, &r->den, &q.z, &rem.z));  // rem != 0: v is no integer
+  const bool neg = mp_isneg(&r->num);
+  bool away = false;  // one step further from zero than truncation
+  switch (mode) {
+    case Rounding::Floor:    away = neg; break;
+    case Rounding::Ceiling:  away = !neg; break;
+    case Rounding::Truncate: away = false; break;
+    case Rounding::Round: {
+      MpTemp twice;
+      mp_ok(mp_abs(&rem.z, &twice.z));
+      mp_ok(mp_mul_2(&twice.z, &twice.z));
+      const int c = mp_cmp(&twice.z, &r->den);
+      away = c == MP_GT || (c == MP_EQ && mp_isodd(&q.z));
+      break;
+    }
+  }
+  if (away) mp_ok(neg ? mp_sub_d(&q.z, 1, &q.z) : mp_add_d(&q.z, 1, &q.z));
+  return vxs_from_mp(vm, &q.z);
+}
+
+// num/den (den > 0) against a finite double, exactly and without
+// allocating: d = m * 2^k with m an integer, so compare num * 2^-k with
+// den * m, or num with den * m * 2^k.
+static int compare_exact_double(const mp_int *num, const mp_int *den, double d) {
+  int e;
+  const double f = std::frexp(d, &e);
+  MpTemp m, lhs, rhs;
+  mp_set_i64(&m.z, static_cast<int64_t>(std::ldexp(f, 53)));
+  const int k = e - 53;
+  mp_ok(mp_mul(den, &m.z, &rhs.z));
+  if (k >= 0) {
+    mp_ok(mp_mul_2d(&rhs.z, k, &rhs.z));
+    return mp_sign_of(mp_cmp(num, &rhs.z));
+  }
+  mp_ok(mp_mul_2d(num, -k, &lhs.z));
+  return mp_sign_of(mp_cmp(&lhs.z, &rhs.z));
+}
+
 static int num_compare(Value a, Value b) {
   if (a.is_immediate_number() && b.is_immediate_number()) {
     double x = a.as_immediate_real(), y = b.as_immediate_real();
@@ -1738,25 +2184,31 @@ static int num_compare(Value a, Value b) {
   }
   if (vxs_is_exact_integer(a) && vxs_is_exact_integer(b)) {
     MpTemp ta, tb;
-    int c = mp_cmp(vxs_as_mp(a, ta), vxs_as_mp(b, tb));
-    return c == MP_LT ? -1 : c == MP_GT ? 1 : 0;
+    return mp_sign_of(mp_cmp(vxs_as_mp(a, ta), vxs_as_mp(b, tb)));
   }
-  // One bignum, one flonum.
+  if (vxs_is_exact(a) && vxs_is_exact(b)) {
+    // n/d against m/e: n*e against m*d, the denominators being positive.
+    MpTemp ant, adt, bnt, bdt, x, y;
+    const mp_int *an, *ad, *bn, *bd;
+    vxs_as_ratio(a, an, ad, ant, adt);
+    vxs_as_ratio(b, bn, bd, bnt, bdt);
+    mp_ok(mp_mul(an, bd, &x.z));
+    mp_ok(mp_mul(bn, ad, &y.z));
+    return mp_sign_of(mp_cmp(&x.z, &y.z));
+  }
+  // One exact (a bignum or a ratio), one flonum.
   const bool flip = a.is_double();
-  const mp_int *big = vxs_mp(flip ? b : a);
+  const Value exact = flip ? b : a;
   const double d = (flip ? a : b).as_double();
   if (std::isnan(d)) return 2;
   int c;
   if (std::isinf(d)) {
     c = d > 0 ? -1 : 1;
   } else {
-    const double fl = std::floor(d);
-    MpTemp t;
-    vxs_double_to_mp(fl, &t.z);
-    int k = mp_cmp(big, &t.z);
-    // big > floor(d) means big >= floor(d) + 1 > d; and big == floor(d)
-    // is below d when d has a fraction.
-    c = k == MP_GT ? 1 : k == MP_LT ? -1 : (fl == d ? 0 : -1);
+    MpTemp nt, dt;
+    const mp_int *n, *den;
+    vxs_as_ratio(exact, n, den, nt, dt);
+    c = compare_exact_double(n, den, d);
   }
   return flip ? -c : c;
 }
@@ -1822,10 +2274,6 @@ static const mp_int *operand_mp(Value v, MpTemp &tmp) {
   return vxs_as_mp(v, tmp);
 }
 
-// The largest result a shift or a power may ask for: 2^27 bits, 16 MB. Past
-// it the answer is refused rather than computed, because libtommath cannot
-// report running out of memory as anything but a failure.
-constexpr int64_t kMaxBignumBits = int64_t{1} << 27;
 
 static double gcd_double(double a, double b) {
   a = std::fabs(a);
@@ -1940,7 +2388,18 @@ static Value read_datum(VM &vm, uint32_t argc, Value *args, bool program) {
   // finishes walking it.
   GCGuard guard(vm.heap);
   Reader reader(vm, s, program);
-  Value form = reader.read_form();
+  // A malformed datum is an error the program can handle, like any other:
+  // the ReaderError used to escape the subr and end the whole program, so
+  // (read port) on "(1 2" or "1e500" could not be guarded. The port stays
+  // where it was.
+  Value form;
+  try {
+    form = reader.read_form();
+  } catch (const ReaderError &e) {
+    is->clear();
+    is->seekg(start);
+    return vm.contract_violation("read", e.what());
+  }
   // Only the reader's own single form should be consumed from the
   // stream — rewind past whatever it actually read (not the whole
   // remaining stream, which was just slurped above to give it
@@ -2214,7 +2673,7 @@ void VM::init_primitives() {
     if (argc == 2 && args[0].is_immediate_number() && args[1].is_immediate_number())
       return Value::from_double(args[0].as_immediate_real() - args[1].as_immediate_real());
     if (argc == 1) {
-      if (vxs_is_exact_integer(args[0])) return exact_negate(vm, args[0]);
+      if (vxs_is_exact(args[0])) return exact_negate(vm, args[0]);
       if (!args[0].is_double()) return vm.numeric_contract("-", args[0]);
       return Value::from_double(-args[0].as_double());
     }
@@ -2237,14 +2696,24 @@ void VM::init_primitives() {
   };
   def_global("*", heap.make_subr("*", subr_mul, 0, UINT32_MAX));
 
+  // R7RS: exact in, exact out, so (/ 1 3) is 1/3, and it used to be
+  // 0.3333333333333333. Any flonum makes the result inexact. Dividing by an
+  // exact 0 is an error (R7RS 6.2.6); by 0.0 it is an infinity or a NaN.
   auto subr_div = [](VM &vm, uint32_t argc, Value *args) -> Value {
+    if (argc == 2 && args[0].is_double() && args[1].is_double())
+      return Value::from_double(args[0].as_double() / args[1].as_double());
     for (uint32_t i = 0; i < argc; ++i) {
       if (!vxs_is_number(args[i])) return vm.numeric_contract("/", args[i]);
+      if ((i > 0 || argc == 1) && vxs_is_exact(args[i]) && vxs_sign(args[i]) == 0)
+        return vm.contract_violation("/", "division by exact zero");
     }
-    if (argc == 1) return Value::from_double(1.0 / vxs_as_num(args[0]));
-    double quot = vxs_as_num(args[0]);
-    for (uint32_t i = 1; i < argc; ++i) quot /= vxs_as_num(args[i]);
-    return Value::from_double(quot);
+    // (/ x) is (/ 1 x); otherwise a left fold, like - and *.
+    Value acc = argc == 1 ? Value::from_int(1) : args[0];
+    for (uint32_t i = argc == 1 ? 0 : 1; i < argc; ++i) {
+      if (vxs_is_exact(acc) && vxs_is_exact(args[i])) acc = rational_div(vm, acc, args[i]);
+      else acc = Value::from_double(vxs_as_num(acc) / vxs_as_num(args[i]));
+    }
+    return acc;
   };
   def_global("/", heap.make_subr("/", subr_div, 1, UINT32_MAX));
 
@@ -2301,6 +2770,7 @@ void VM::init_primitives() {
   // the current rounding mode, which defaults to round-to-nearest-even.
   auto subr_floor = [](VM &vm, uint32_t, Value *args) -> Value {
     if (vxs_is_exact_integer(args[0])) return args[0];
+    if (Heap::is_ratio(args[0])) return ratio_round(vm, args[0], Rounding::Floor);
     if (!vxs_is_number(args[0])) return vm.numeric_contract("floor", args[0]);
     return Value::from_double(std::floor(vxs_as_num(args[0])));
   };
@@ -2308,6 +2778,7 @@ void VM::init_primitives() {
 
   auto subr_ceiling = [](VM &vm, uint32_t, Value *args) -> Value {
     if (vxs_is_exact_integer(args[0])) return args[0];
+    if (Heap::is_ratio(args[0])) return ratio_round(vm, args[0], Rounding::Ceiling);
     if (!vxs_is_number(args[0])) return vm.numeric_contract("ceiling", args[0]);
     return Value::from_double(std::ceil(vxs_as_num(args[0])));
   };
@@ -2315,30 +2786,23 @@ void VM::init_primitives() {
 
   auto subr_round = [](VM &vm, uint32_t, Value *args) -> Value {
     if (vxs_is_exact_integer(args[0])) return args[0];
+    if (Heap::is_ratio(args[0])) return ratio_round(vm, args[0], Rounding::Round);
     if (!vxs_is_number(args[0])) return vm.numeric_contract("round", args[0]);
     return Value::from_double(std::nearbyint(vxs_as_num(args[0])));
   };
   def_global("round", heap.make_subr("round", subr_round, 1, 1));
 
-  // An exact integer from a whole flonum. It used to truncate, so
-  // (inexact->exact 2.5) was 2: a different number, without a word. A
-  // fraction is refused until exact rationals exist (step 5 of the numbers
-  // work). A whole flonum of any size has an exact value: (exact 1e300) is
-  // a bignum.
+  // The exact value of a flonum: (exact 2.5) is 5/2, and (exact 0.1) is
+  // 3602879701896397/36028797018963968, the double nearest 1/10. It used
+  // to truncate, so (inexact->exact 2.5) was 2: a different number, without
+  // a word. An infinity or a NaN has no exact value.
   auto subr_inexact_exact = [](VM &vm, uint32_t, Value *args) -> Value {
-    if (vxs_is_exact_integer(args[0])) return args[0];
+    if (vxs_is_exact(args[0])) return args[0];
     if (!vxs_is_number(args[0])) return vm.numeric_contract("exact", args[0]);
     double d = args[0].as_double();
     if (!std::isfinite(d))
       return vm.contract_violation("exact", "expected a finite number, got " + vm.format_value(args[0]));
-    if (d != std::floor(d))
-      return vm.contract_violation("exact", vm.format_value(args[0]) +
-          " has no exact value: there are no exact rationals yet; round, floor or truncate it first");
-    // In the fixnum range, without a bignum temporary (which allocates).
-    if (std::fabs(d) < 140737488355328.0) return Value::from_int(static_cast<int64_t>(d));
-    MpTemp z;
-    vxs_double_to_mp(d, &z.z);
-    return vxs_from_mp(vm, &z.z);
+    return vxs_double_to_exact(vm, d);
   };
   def_global("inexact->exact", heap.make_subr("inexact->exact", subr_inexact_exact, 1, 1));
   def_global("exact", heap.make_subr("exact", subr_inexact_exact, 1, 1));
@@ -2352,26 +2816,29 @@ void VM::init_primitives() {
   auto subr_abs = [](VM &vm, uint32_t, Value *args) -> Value {
     // vxs_integer: the magnitude of the most negative fixnum is not one.
     if (args[0].is_int()) return vxs_integer(vm, std::abs(args[0].as_int()));
-    if (Heap::is_bignum(args[0])) {
-      if (!mp_isneg(vxs_mp(args[0]))) return args[0];
-      return exact_negate(vm, args[0]);
-    }
+    if (Heap::is_bignum(args[0]) || Heap::is_ratio(args[0]))
+      return vxs_sign(args[0]) < 0 ? exact_negate(vm, args[0]) : args[0];
     if (!vxs_is_number(args[0])) return vm.numeric_contract("abs", args[0]);
     return Value::from_double(std::abs(vxs_as_num(args[0])));
   };
   def_global("abs", heap.make_subr("abs", subr_abs, 1, 1));
 
-  // R7RS: the square root of an exact perfect square is exact, (sqrt 16)
-  // is 4; any other argument gives a flonum (a NaN for a negative one,
-  // since there are no complex numbers).
+  // R7RS: the square root of an exact square is exact, (sqrt 16) is 4 and
+  // (sqrt 9/4) is 3/2; any other argument gives a flonum (a NaN for a
+  // negative one, since there are no complex numbers).
   auto subr_sqrt = [](VM &vm, uint32_t, Value *args) -> Value {
     if (!vxs_is_number(args[0])) return vm.numeric_contract("sqrt", args[0]);
-    if (vxs_is_exact_integer(args[0]) && num_compare(args[0], Value::from_int(0)) >= 0) {
-      MpTemp t, root, sq;
-      const mp_int *n = vxs_as_mp(args[0], t);
-      mp_ok(mp_sqrt(n, &root.z));
-      mp_ok(mp_sqr(&root.z, &sq.z));
-      if (mp_cmp(&sq.z, n) == MP_EQ) return vxs_from_mp(vm, &root.z);
+    if (vxs_is_exact(args[0]) && vxs_sign(args[0]) >= 0) {
+      MpTemp nt, dt, rn, rd, sq;
+      const mp_int *n, *d;
+      vxs_as_ratio(args[0], n, d, nt, dt);
+      mp_ok(mp_sqrt(n, &rn.z));
+      mp_ok(mp_sqr(&rn.z, &sq.z));
+      if (mp_cmp(&sq.z, n) == MP_EQ) {
+        mp_ok(mp_sqrt(d, &rd.z));
+        mp_ok(mp_sqr(&rd.z, &sq.z));
+        if (mp_cmp(&sq.z, d) == MP_EQ) return vxs_make_ratio(vm, &rn.z, &rd.z);
+      }
     }
     return Value::from_double(std::sqrt(vxs_as_num(args[0])));
   };
@@ -2484,16 +2951,17 @@ void VM::init_primitives() {
     if (argc == 1) return Value::from_double(std::atan(vxs_as_num(args[0])));
     return Value::from_double(std::atan2(vxs_as_num(args[0]), vxs_as_num(args[1])));
   }, 1, 2));
-  // R7RS: an exact base to an exact non-negative integer power is exact.
-  // It used to be a flonum always, so (expt 2 10) was 1024.0. A negative
-  // power is a flonum until exact rationals exist (step 5).
+  // It used to be a flonum always, so (expt 2 10) was 1024.0.
   def_global("expt", heap.make_subr("expt", [](VM &vm, uint32_t, Value *args) -> Value {
     if (!vxs_is_number(args[0])) return vm.numeric_contract("expt", args[0]);
     if (!vxs_is_number(args[1])) return vm.numeric_contract("expt", args[1]);
-    if (vxs_is_exact_integer(args[0]) && vxs_is_exact_integer(args[1]) &&
-        num_compare(args[1], Value::from_int(0)) >= 0) {
-      // Fixnums, by squaring in int64, while nothing overflows.
-      if (args[0].is_int() && args[1].is_int()) {
+    // R7RS: an exact base to an exact integer power is exact: (expt 2 10)
+    // is 1024, (expt 2 -2) is 1/4, (expt 2/3 2) is 4/9.
+    if (vxs_is_exact(args[0]) && vxs_is_exact_integer(args[1])) {
+      const int esign = vxs_sign(args[1]);
+      // Fixnums to a non-negative power, by squaring in int64, while
+      // nothing overflows.
+      if (args[0].is_int() && args[1].is_int() && esign >= 0) {
         int64_t base = args[0].as_int(), e = args[1].as_int(), acc = 1;
         bool ok = true;
         while (ok && e > 0) {
@@ -2503,34 +2971,42 @@ void VM::init_primitives() {
         }
         if (ok) return vxs_integer(vm, acc);
       }
-      MpTemp tb, r;
-      const mp_int *base = vxs_as_mp(args[0], tb);
+      MpTemp nt, dt, rn, rd;
+      const mp_int *n, *d;
+      vxs_as_ratio(args[0], n, d, nt, dt);
       // 0, 1 and -1 to any power, however large, without computing it.
-      if (mp_count_bits(base) <= 1) {
-        if (mp_iszero(base)) return Value::from_int(num_compare(args[1], Value::from_int(0)) == 0 ? 1 : 0);
-        if (!mp_isneg(base)) return Value::from_int(1);
+      if (mp_cmp_d(d, 1) == MP_EQ && mp_count_bits(n) <= 1) {
+        if (mp_iszero(n)) {
+          if (esign < 0) return vm.contract_violation("expt", "0 to a negative power");
+          return Value::from_int(esign == 0 ? 1 : 0);
+        }
+        if (!mp_isneg(n)) return Value::from_int(1);
         bool odd = args[1].is_int() ? (args[1].as_int() & 1) : mp_isodd(vxs_mp(args[1]));
         return Value::from_int(odd ? -1 : 1);
       }
-      if (!args[1].is_int() ||
-          static_cast<double>(mp_count_bits(base)) * static_cast<double>(args[1].as_int()) >
-              static_cast<double>(kMaxBignumBits))
+      const double magnitude = args[1].is_int() ? std::fabs(static_cast<double>(args[1].as_int())) : HUGE_VAL;
+      if (static_cast<double>(mp_count_bits(n) + mp_count_bits(d)) * magnitude >
+          static_cast<double>(kMaxBignumBits))
         return vm.contract_violation("expt", "the result would pass 2^27 bits, which vxs refuses: " +
                                      vm.format_value(args[0]) + " to the power " + vm.format_value(args[1]));
-      mp_ok(mp_expt_n(base, static_cast<int>(args[1].as_int()), &r.z));
-      return vxs_from_mp(vm, &r.z);
+      const int e = static_cast<int>(magnitude);
+      mp_ok(mp_expt_n(n, e, &rn.z));
+      mp_ok(mp_expt_n(d, e, &rd.z));
+      // A negative power is the reciprocal; vxs_make_ratio moves the sign.
+      return esign < 0 ? vxs_make_ratio(vm, &rd.z, &rn.z) : vxs_make_ratio(vm, &rn.z, &rd.z);
     }
     return Value::from_double(std::pow(vxs_as_num(args[0]), vxs_as_num(args[1])));
   }, 2, 2));
-  // The log of a bignum past the double range is still finite: shift it
-  // down to its top 64 bits, and add back the shift times log 2.
+  // The log of a bignum past the double range is still finite.
   def_global("log", heap.make_subr("log", [](VM &vm, uint32_t, Value *args) -> Value {
     if (!vxs_is_number(args[0])) return vm.numeric_contract("log", args[0]);
-    if (Heap::is_bignum(args[0]) && !mp_isneg(vxs_mp(args[0])) && mp_count_bits(vxs_mp(args[0])) > 1000) {
-      const int shift = mp_count_bits(vxs_mp(args[0])) - 64;
-      MpTemp top;
-      mp_ok(mp_div_2d(vxs_mp(args[0]), shift, &top.z, nullptr));
-      return Value::from_double(std::log(vxs_bignum_to_double(&top.z)) + shift * std::log(2.0));
+    if (vxs_is_exact(args[0]) && vxs_sign(args[0]) > 0 && !args[0].is_int()) {
+      // A bignum, or a ratio as log num - log den: (log 1/2^2000) is
+      // finite, where its double is 0.
+      MpTemp nt, dt;
+      const mp_int *n, *d;
+      vxs_as_ratio(args[0], n, d, nt, dt);
+      return Value::from_double(mp_log(n) - mp_log(d));
     }
     return Value::from_double(std::log(vxs_as_num(args[0])));
   }, 1, 1));
@@ -3009,7 +3485,7 @@ void VM::init_primitives() {
   def_global("rational?", heap.make_subr("rational?", [](VM &, uint32_t, Value *args) -> Value {
     // R7RS: an infinity or a NaN is real but not rational.
     if (args[0].is_double()) return Value::from_bool(std::isfinite(args[0].as_double()));
-    return Value::from_bool(vxs_is_exact_integer(args[0]));
+    return Value::from_bool(vxs_is_exact(args[0]));
   }, 1, 1));
 
   def_global("real?", heap.make_subr("real?", [](VM &, uint32_t, Value *args) -> Value {
@@ -3026,17 +3502,129 @@ void VM::init_primitives() {
   }, 1, 1));
 
   def_global("exact?", heap.make_subr("exact?", [](VM &, uint32_t, Value *args) -> Value {
-    return Value::from_bool(vxs_is_exact_integer(args[0]));
+    return Value::from_bool(vxs_is_exact(args[0]));
   }, 1, 1));
 
   def_global("inexact?", heap.make_subr("inexact?", [](VM &, uint32_t, Value *args) -> Value {
     return Value::from_bool(args[0].is_double());
   }, 1, 1));
 
-  // R7RS: a fixnum or a bignum. (Exact rationals, when they come, are
-  // exact but not exact integers.)
+  // R7RS: a fixnum or a bignum; a ratio is exact but not an integer.
   def_global("exact-integer?", heap.make_subr("exact-integer?", [](VM &, uint32_t, Value *args) -> Value {
     return Value::from_bool(vxs_is_exact_integer(args[0]));
+  }, 1, 1));
+
+  // R7RS: s and k - s^2, for s the largest integer whose square is at
+  // most k.
+  def_global("exact-integer-sqrt", heap.make_subr("exact-integer-sqrt", [](VM &vm, uint32_t, Value *args) -> Value {
+    if (!vxs_is_exact_integer(args[0]) || vxs_sign(args[0]) < 0)
+      return vm.contract_violation("exact-integer-sqrt",
+                                   "expected a non-negative exact integer, got " + vm.format_value(args[0]));
+    MpTemp t, s, rest;
+    const mp_int *k = vxs_as_mp(args[0], t);
+    mp_ok(mp_sqrt(k, &s.z));
+    mp_ok(mp_sqr(&s.z, &rest.z));
+    mp_ok(mp_sub(k, &rest.z, &rest.z));
+    Value root = vxs_from_mp(vm, &s.z);
+    vm.push_temp_root(&root);
+    Value remainder = vxs_from_mp(vm, &rest.z);
+    vm.push_temp_root(&remainder);
+    Value out = vm.heap.make_multivalue(std::vector<Value>{root, remainder});
+    vm.pop_temp_root();
+    vm.pop_temp_root();
+    return out;
+  }, 1, 1));
+
+  // SRFI 151: the bits of n in two's complement, less the sign bit: 0 for
+  // 0 and -1, 3 for 7 and for -8, 4 for 8.
+  def_global("integer-length", heap.make_subr("integer-length", [](VM &vm, uint32_t, Value *args) -> Value {
+    if (!vxs_is_exact_integer(args[0]))
+      return vm.contract_violation("integer-length", "expected an exact integer, got " + vm.format_value(args[0]));
+    if (args[0].is_int()) {
+      const int64_t n = args[0].as_int();
+      const uint64_t m = n < 0 ? ~static_cast<uint64_t>(n) : static_cast<uint64_t>(n);
+      return Value::from_int(m == 0 ? 0 : 64 - __builtin_clzll(m));
+    }
+    const mp_int *z = vxs_mp(args[0]);
+    if (!mp_isneg(z)) return Value::from_int(mp_count_bits(z));
+    MpTemp t;  // -n - 1, the complement
+    mp_ok(mp_neg(z, &t.z));
+    mp_ok(mp_sub_d(&t.z, 1, &t.z));
+    return Value::from_int(mp_count_bits(&t.z));
+  }, 1, 1));
+
+  // R7RS: the simplest rational within y of x, (rationalize 3/10 1/10) is
+  // 1/3, inexact if either argument is: (rationalize .3 1/10) is
+  // 0.3333333333333333. Simplest is the smallest denominator; between
+  // numbers of either sign it is 0.
+  def_global("rationalize", heap.make_subr("rationalize", [](VM &vm, uint32_t, Value *args) -> Value {
+    for (int i = 0; i < 2; ++i)
+      if (!vxs_is_number(args[i])) return vm.numeric_contract("rationalize", args[i]);
+    const bool inexact = args[0].is_double() || args[1].is_double();
+    if (inexact) {
+      const double x = vxs_as_num(args[0]), y = std::fabs(vxs_as_num(args[1]));
+      if (std::isnan(x) || std::isnan(y) || (std::isinf(x) && std::isinf(y)))
+        return Value::from_double(std::numeric_limits<double>::quiet_NaN());
+      if (std::isinf(x)) return Value::from_double(x);  // within any finite y, only x
+      if (std::isinf(y)) return Value::from_double(0.0);  // every number, so 0
+    }
+    MpTemp xn, xd, yn, yd, lo, hi, t, den, den2, rn, rd;
+    rational_parts(args[0], &xn.z, &xd.z);
+    rational_parts(args[1], &yn.z, &yd.z);
+    mp_ok(mp_abs(&yn.z, &yn.z));
+    // x - y and x + y over the common denominator xd yd.
+    mp_ok(mp_mul(&xn.z, &yd.z, &lo.z));
+    mp_ok(mp_mul(&yn.z, &xd.z, &t.z));
+    mp_ok(mp_add(&lo.z, &t.z, &hi.z));
+    mp_ok(mp_sub(&lo.z, &t.z, &lo.z));
+    mp_ok(mp_mul(&xd.z, &yd.z, &den.z));
+    mp_ok(mp_copy(&den.z, &den2.z));
+    if (mp_isneg(&lo.z) == mp_isneg(&hi.z) && !mp_iszero(&lo.z) && !mp_iszero(&hi.z)) {
+      const bool neg = mp_isneg(&hi.z);
+      if (neg) {  // the mirror image: simplest in [-hi, -lo], negated
+        mp_ok(mp_neg(&hi.z, &t.z));
+        mp_ok(mp_neg(&lo.z, &hi.z));
+        mp_exch(&t.z, &lo.z);
+      }
+      simplest_rational(&lo.z, &den.z, &hi.z, &den2.z, &rn.z, &rd.z);
+      if (neg) mp_ok(mp_neg(&rn.z, &rn.z));
+    } else {
+      mp_zero(&rn.z);
+      mp_set_u32(&rd.z, 1);
+    }
+    if (inexact) return Value::from_double(vxs_ratio_to_double(&rn.z, &rd.z));
+    return vxs_make_ratio(vm, &rn.z, &rd.z);
+  }, 2, 2));
+
+  // R7RS: of a number in lowest terms, the denominator positive; of a
+  // flonum, of its exact value, made inexact: (numerator 0.5) is 1.0.
+  def_global("numerator", heap.make_subr("numerator", [](VM &vm, uint32_t, Value *args) -> Value {
+    Value v = args[0];
+    if (vxs_is_exact_integer(v)) return v;
+    if (Heap::is_ratio(v)) {
+      MpTemp n;
+      mp_ok(mp_copy(&v.as_ptr<ObjRatio>()->num, &n.z));
+      return vxs_from_mp(vm, &n.z);
+    }
+    if (!v.is_double() || !std::isfinite(v.as_double()))
+      return vm.contract_violation("numerator", "expected a rational number, got " + vm.format_value(v));
+    Value e = vxs_double_to_exact(vm, v.as_double());
+    if (!Heap::is_ratio(e)) return v;
+    return Value::from_double(vxs_bignum_to_double(&e.as_ptr<ObjRatio>()->num));
+  }, 1, 1));
+  def_global("denominator", heap.make_subr("denominator", [](VM &vm, uint32_t, Value *args) -> Value {
+    Value v = args[0];
+    if (vxs_is_exact_integer(v)) return Value::from_int(1);
+    if (Heap::is_ratio(v)) {
+      MpTemp d;
+      mp_ok(mp_copy(&v.as_ptr<ObjRatio>()->den, &d.z));
+      return vxs_from_mp(vm, &d.z);
+    }
+    if (!v.is_double() || !std::isfinite(v.as_double()))
+      return vm.contract_violation("denominator", "expected a rational number, got " + vm.format_value(v));
+    Value e = vxs_double_to_exact(vm, v.as_double());
+    if (!Heap::is_ratio(e)) return Value::from_double(1.0);
+    return Value::from_double(vxs_bignum_to_double(&e.as_ptr<ObjRatio>()->den));
   }, 1, 1));
 
   def_global("nan?", heap.make_subr("nan?", [](VM &, uint32_t, Value *args) -> Value {
@@ -3048,7 +3636,7 @@ void VM::init_primitives() {
   }, 1, 1));
 
   def_global("finite?", heap.make_subr("finite?", [](VM &, uint32_t, Value *args) -> Value {
-    if (vxs_is_exact_integer(args[0])) return Value::boolean_true();
+    if (vxs_is_exact(args[0])) return Value::boolean_true();
     return Value::from_bool(args[0].is_double() && std::isfinite(args[0].as_double()));
   }, 1, 1));
 
@@ -3057,6 +3645,7 @@ void VM::init_primitives() {
     // exact_arith checks the int64 product, which a 48-bit fixnum squared
     // can pass, and goes to a bignum if it does.
     if (vxs_is_exact_integer(args[0])) return exact_arith(vm, args[0], args[0], ArithOp::Mul);
+    if (Heap::is_ratio(args[0])) return rational_arith(vm, args[0], args[0], ArithOp::Mul);
     double d = vxs_as_num(args[0]);
     return Value::from_double(d * d);
   }, 1, 1));
@@ -5230,17 +5819,20 @@ void VM::init_primitives() {
   // ---------------------------------------------------------------------------
   def_global("zero?", heap.make_subr("zero?", [](VM &vm, uint32_t, Value *args) -> Value {
     if (!vxs_is_number(args[0])) return vm.numeric_contract("zero?", args[0]);
-    return Value::from_bool(vxs_as_num(args[0]) == 0.0);
+    // Exactly: a ratio's double may be 0.0. A NaN is none of the three.
+    return Value::from_bool(!(args[0].is_double() && std::isnan(args[0].as_double())) && vxs_sign(args[0]) == 0);
   }, 1, 1));
 
   def_global("positive?", heap.make_subr("positive?", [](VM &vm, uint32_t, Value *args) -> Value {
     if (!vxs_is_number(args[0])) return vm.numeric_contract("positive?", args[0]);
-    return Value::from_bool(vxs_as_num(args[0]) > 0.0);
+    // Exactly: a ratio's double may be 0.0. A NaN is none of the three.
+    return Value::from_bool(!(args[0].is_double() && std::isnan(args[0].as_double())) && vxs_sign(args[0]) > 0);
   }, 1, 1));
 
   def_global("negative?", heap.make_subr("negative?", [](VM &vm, uint32_t, Value *args) -> Value {
     if (!vxs_is_number(args[0])) return vm.numeric_contract("negative?", args[0]);
-    return Value::from_bool(vxs_as_num(args[0]) < 0.0);
+    // Exactly: a ratio's double may be 0.0. A NaN is none of the three.
+    return Value::from_bool(!(args[0].is_double() && std::isnan(args[0].as_double())) && vxs_sign(args[0]) < 0);
   }, 1, 1));
 
   def_global("even?", heap.make_subr("even?", [](VM &vm, uint32_t, Value *args) -> Value {
@@ -5271,6 +5863,7 @@ void VM::init_primitives() {
 
   def_global("truncate", heap.make_subr("truncate", [](VM &vm, uint32_t, Value *args) -> Value {
     if (vxs_is_exact_integer(args[0])) return args[0];
+    if (Heap::is_ratio(args[0])) return ratio_round(vm, args[0], Rounding::Truncate);
     if (!vxs_is_number(args[0])) return vm.numeric_contract("truncate", args[0]);
     return Value::from_double(std::trunc(vxs_as_num(args[0])));
   }, 1, 1));
@@ -5348,6 +5941,11 @@ void VM::init_primitives() {
     }
     if (Heap::is_bignum(args[0]))
       return vm.heap.make_string(vxs_bignum_to_string(vxs_mp(args[0]), radix));
+    if (Heap::is_ratio(args[0])) {
+      const ObjRatio *r = args[0].as_ptr<ObjRatio>();
+      return vm.heap.make_string(vxs_bignum_to_string(&r->num, radix) + "/" +
+                                 vxs_bignum_to_string(&r->den, radix));
+    }
     if (radix != 10) {
       // Both exact fixnums and INTEGRAL flonums format here. This path
       // used to accept only fixnums, so (number->string x 16) on an
@@ -5413,8 +6011,6 @@ void VM::init_primitives() {
   def_global("string->number", heap.make_subr("string->number", [](VM &vm, uint32_t argc, Value *args) -> Value {
     if (!Heap::is_string(args[0])) return Value::boolean_false();
     std::string_view sv = args[0].as_ptr<ObjString>()->view();
-    if (sv.empty() || sv == "+" || sv == "-" || sv == ".") return Value::boolean_false();
-
     int radix = 10;
     if (argc > 1) {
       if (!args[1].is_int()) return Value::boolean_false();
@@ -5422,16 +6018,19 @@ void VM::init_primitives() {
       radix = static_cast<int>(args[1].as_int());
     }
 
-    // An integer of any size, in any radix, is exact, as the reader reads
-    // it. (string->number "ffffffff" 16) used to fail while the decimal
-    // succeeded, and past 2^63 hex failed and decimal rounded to a flonum.
-    Value iv;
-    if (vxs_parse_integer(vm, sv, radix, iv)) return iv;
-    if (radix != 10) return Value::boolean_false();
-    char *end = nullptr;
-    double dv = std::strtod(sv.data(), &end);
-    if (end == sv.data() + sv.size()) return Value::from_double(dv);
-    return Value::boolean_false();
+    // The reader's grammar (vxs_parse_number), with radix as the default
+    // that a prefix in the text overrides: "#xff" is 255 whatever radix
+    // says. Text that is no number gives #f; text that is one but has no
+    // value vxs can hold, "1e500" or "1/0", is an error, as it is to the
+    // reader. strtod used to decide, so "inf" and "0x10" were numbers.
+    Value v;
+    std::string why;
+    switch (vxs_parse_number(vm, sv, radix, v, why)) {
+      case NumberSyntax::Number: return v;
+      case NumberSyntax::None: return Value::boolean_false();
+      case NumberSyntax::Unrepresentable: break;
+    }
+    return vm.contract_violation("string->number", std::string(sv) + " " + why);
   }, 1, 2));
 
   def_global("string-length", heap.make_subr("string-length", [](VM &, uint32_t, Value *args) -> Value {
