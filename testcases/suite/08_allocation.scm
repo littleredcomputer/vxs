@@ -36,8 +36,11 @@
     (/ (- (- b1 b0) (- a1 a0)) n)))
 
 (define ITERS 2000)
+;; Zero by =, not equal?: / gives a flonum until exact division lands, and
+;; equal? (R7RS) tells 0 from 0.0. A non-zero count still shows as itself.
 (define (zero-alloc name run)
-  (assert-equal name 0 (alloc-per-iter run ITERS)))
+  (let ((per (alloc-per-iter run ITERS)))
+    (assert-equal name 0 (if (= per 0) 0 per))))
 
 ;; --- binding forms ------------------------------------------------------
 

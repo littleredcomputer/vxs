@@ -1,6 +1,6 @@
 ;;----------------------------------------------------------------------
-;; Layer 30: exact integers are 48-bit fixnums, and integer operations
-;; take integers
+;; Layer 30: exact integers are 48-bit fixnums, integer operations take
+;; integers, and eqv? tells exact from inexact
 ;;
 ;; A fixnum used to be a signed 32-bit integer, and anything wider became
 ;; a flonum. It now holds any integer in [-2^47, 2^47). The invariant: an
@@ -11,8 +11,8 @@
 ;; The integer operations used to truncate their operands, so (even? 2.5)
 ;; was #t, and to truncate their results to 32 bits, so (ash 1 40) was 0.
 ;;
-;; same? is eqv?, not equal?: vxs's equal? still says (equal? 1 1.0) is
-;; #t, and exactness is the point here. fails? is defined in layer 01.
+;; same? is eqv?, which tells 2 from 2.0: the point here is exactness.
+;; fails? is defined in layer 01.
 ;;----------------------------------------------------------------------
 
 (test-suite "30_exact_integers: 48-bit fixnums, integer operations take integers")
@@ -120,5 +120,34 @@
 (same? "a whole flonum index, as vector-ref takes" 20 ([10 20 30] 1.0))
 (same? "a fractional index gives the default" 'none ([10 20 30] 1.5 'none))
 (same? "an index past the end gives the default" 'none ([10 20 30] 3 'none))
+
+;; --- eqv?, equal? and the lookups (R7RS 6.1) ---------------------------
+;; eqv? is true when no program can tell its arguments apart: exact? tells
+;; 2 from 2.0, and (/ 1 x) tells 0.0 from -0.0. = compares by value. memv,
+;; assv, member and assoc used to compare a fixnum and a flonum by value,
+;; each in its own copy, so (memv 2 '(2.0)) found 2.0 while (eqv? 2 2.0)
+;; was #f.
+(assert-false "eqv? tells 2 from 2.0" (eqv? 2 2.0))
+(assert-true "= does not" (= 2 2.0))
+(assert-false "eqv? tells 0.0 from -0.0" (eqv? 0.0 -0.0))
+(assert-true "= does not" (= 0.0 -0.0))
+(assert-true "eqv? of two wide fixnums" (eqv? fix-max (+ (- fix-max 1) 1)))
+(assert-true "eqv? of a NaN with itself" (let ((n (- (/ 1.0 0.0) (/ 1.0 0.0)))) (eqv? n n)))
+(assert-false "equal? tells 1 from 1.0 (it said #t)" (equal? 1 1.0))
+(assert-false "and inside a list" (equal? '(1 2) '(1 2.0)))
+(assert-false "and inside a vector" (equal? (vector 1) (vector 1.0)))
+(assert-true "equal? still compares structure" (equal? (list 1 "a" (vector 2.5)) (list 1 "a" (vector 2.5))))
+(assert-true "equal? compares bytevectors" (equal? (make-bytes 3) (make-bytes 3)))
+(assert-true "equal? on a long list costs no C++ frames"
+             (let loop ((i 0) (a '()) (b '()))
+               (if (= i 200000) (equal? a b) (loop (+ i 1) (cons i a) (cons i b)))))
+(assert-false "memv does not find 2.0 for 2 (it did)" (memv 2 (list 2.0)))
+(assert-true "memv finds 2" (pair? (memv 2 (list 1 2 3))))
+(assert-false "assv does not find 2.0 for 2" (assv 2 (list (cons 2.0 'x))))
+(assert-false "member does not find 2.0 for 2" (member 2 (list 2.0)))
+(assert-false "assoc does not find (2.0) for (2)" (assoc '(2) (list (cons '(2.0) 'x))))
+(assert-true "assoc finds an equal key" (pair? (assoc '(2) (list (cons '(2) 'x)))))
+(assert-equal "case uses eqv?, so 2.0 does not match 2" 'other
+              (case 2.0 ((2) 'two) (else 'other)))
 
 (suite-summary)

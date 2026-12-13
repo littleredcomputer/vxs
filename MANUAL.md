@@ -2545,6 +2545,30 @@ The bitwise family is two's complement on integers of any width (SRFI
 Primitives that hand a count to the WebGPU bridge as a C `int` now refuse
 one past 2^31 rather than truncate it. Guarded in layer 30.
 
+#### ✅ `eqv?` tells exact from inexact, and `memv` agrees with it — **fixed**
+
+R7RS §6.1: `eqv?` is true when no program could tell its arguments
+apart. `exact?` tells `2` from `2.0`, and `(/ 1 x)` tells `0.0` from
+`-0.0`, so neither pair is `eqv?`; `=` is the predicate that compares
+numbers by value. `equal?` is `eqv?` extended through pairs, vectors,
+strings and bytevectors, so `(equal? 1 1.0)` is `#f`.
+
+vxs had it four ways. `eqv?` was right about `2` and `2.0` but said
+`(eqv? 0.0 -0.0)` was `#t`. `memv` and `assv` compared a fixnum and a
+flonum by value, so `(memv 2 '(2.0))` found `2.0` while `(eqv? 2 2.0)` was
+`#f`, and `case`, which expands to `memv`, matched `2.0` against `2`.
+`equal?`, `member` and `assoc` each carried their own copy of a
+comparison that said `(equal? 1 1.0)` was `#t`. All of them now go
+through one `eqv?` and one `equal?` (`values_eqv`, `values_equal`).
+Every immediate value has one representation, so `eqv?` on immediates is
+identity of the 64 bits. `equal?` follows a list's cdr in a loop, and
+compares bytevectors.
+
+The lax `equal?` had been hiding two primitives that returned an integer
+as a flonum: `rng-u32!`, whose draws lib/threefry.scm gives as exact, and
+the counters of `vm-stats`. Both are exact now. `equal?` on two maps is
+still identity (below). Guarded in layer 30.
+
 #### ⚠️ Open: found on short programs typed one line at a time
 
 These turned up when vxs ran short programs that people typed, one line at a time. Each one has a short repro.

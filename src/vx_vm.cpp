@@ -1510,6 +1510,45 @@ size_t VM::step_all_active_fibers(size_t instructions_per_fiber,
   return preempted_count;
 }
 
+// --- eqv? and equal? (R7RS 6.1) -------------------------------------
+// eqv? is true when no program could tell its arguments apart. Every
+// immediate value has exactly one representation (fixnums are canonical,
+// and from_double turns every NaN into the one canonical NaN), so for
+// immediates eqv? is identity of the 64 bits. That makes 2 and 2.0
+// different, as R7RS says, since exact? tells them apart; and 0.0 and
+// -0.0, since (/ 1 x) does. = is the predicate that compares numbers by
+// value. These used to compare a fixnum and a flonum by value, each in
+// its own copy: (memv 2 '(2.0)) found 2.0 while (eqv? 2 2.0) was #f, and
+// (equal? 1 1.0) was #t. Bignums and rationals will compare by value here.
+static inline bool values_eqv(Value a, Value b) { return a.raw == b.raw; }
+
+// equal?: eqv?, extended through pairs, vectors, strings and bytevectors.
+// The cdr is followed in a loop, so a long list costs no C++ frames.
+static bool values_equal(Value a, Value b) {
+  for (;;) {
+    if (values_eqv(a, b)) return true;
+    if (Heap::is_cons(a) && Heap::is_cons(b)) {
+      if (!values_equal(Heap::car(a), Heap::car(b))) return false;
+      a = Heap::cdr(a);
+      b = Heap::cdr(b);
+      continue;
+    }
+    if (Heap::is_string(a) && Heap::is_string(b))
+      return a.as_ptr<ObjString>()->view() == b.as_ptr<ObjString>()->view();
+    if (Heap::is_vector(a) && Heap::is_vector(b)) {
+      ObjVector *va = a.as_ptr<ObjVector>();
+      ObjVector *vb = b.as_ptr<ObjVector>();
+      if (va->size != vb->size) return false;
+      for (uint32_t i = 0; i < va->size; ++i)
+        if (!values_equal(va->get(i), vb->get(i))) return false;
+      return true;
+    }
+    if (Heap::is_bytes(a) && Heap::is_bytes(b))
+      return a.as_ptr<ObjBytes>()->data == b.as_ptr<ObjBytes>()->data;
+    return false;
+  }
+}
+
 // --- integer operands -----------------------------------------------
 // An operand of an integer operation: even?, quotient, gcd, the bitwise
 // family, ash. R7RS asks for an integer, exact or inexact, so a flonum has
@@ -3612,7 +3651,7 @@ void VM::init_primitives() {
     auto *b = args[0].as_ptr<ObjBytes>();
     if (b->data.size() != 13 * 4) vm.raise_contract("rng-u32!: not an rng state buffer");
     uint32_t *w = reinterpret_cast<uint32_t *>(b->data.data());
-    return Value::from_double(static_cast<double>(vxs_rng_u32(w)));
+    return Value::from_int(vxs_rng_u32(w));  // exact, as lib/threefry.scm's are
   }, 1, 1));
 
   // A double in (0,1), built the way rng_unit does on the device: the top
@@ -4474,13 +4513,7 @@ void VM::init_primitives() {
 
   // Equivalence predicate eqv?
   auto subr_eqv = [](VM &, uint32_t, Value *args) -> Value {
-    Value a = args[0];
-    Value b = args[1];
-    if (a.raw == b.raw) return Value::boolean_true();
-    if (a.is_int() && b.is_int()) return Value::from_bool(a.as_int() == b.as_int());
-    if (a.is_double() && b.is_double()) return Value::from_bool(a.as_double() == b.as_double());
-    if (a.is_char() && b.is_char()) return Value::from_bool(a.as_char() == b.as_char());
-    return Value::boolean_false();
+    return Value::from_bool(values_eqv(args[0], args[1]));
   };
   def_global("eqv?", heap.make_subr("eqv?", subr_eqv, 2, 2));
 
@@ -4950,29 +4983,7 @@ void VM::init_primitives() {
 
   // Structural Equality
   def_global("equal?", heap.make_subr("equal?", [](VM &, uint32_t, Value *args) -> Value {
-    auto eq_helper = [](auto &self, Value a, Value b) -> bool {
-      if (a.raw == b.raw) return true;
-      if (a.is_int() && b.is_double()) return static_cast<double>(a.as_int()) == b.as_double();
-      if (a.is_double() && b.is_int()) return a.as_double() == static_cast<double>(b.as_int());
-      if (a.is_double() && b.is_double()) return a.as_double() == b.as_double();
-      if (Heap::is_string(a) && Heap::is_string(b)) {
-        return a.as_ptr<ObjString>()->view() == b.as_ptr<ObjString>()->view();
-      }
-      if (Heap::is_cons(a) && Heap::is_cons(b)) {
-        return self(self, Heap::car(a), Heap::car(b)) && self(self, Heap::cdr(a), Heap::cdr(b));
-      }
-      if (Heap::is_vector(a) && Heap::is_vector(b)) {
-        ObjVector *va = a.as_ptr<ObjVector>();
-        ObjVector *vb = b.as_ptr<ObjVector>();
-        if (va->size != vb->size) return false;
-        for (uint32_t i = 0; i < va->size; ++i) {
-          if (!self(self, va->get(i), vb->get(i))) return false;
-        }
-        return true;
-      }
-      return false;
-    };
-    return Value::from_bool(eq_helper(eq_helper, args[0], args[1]));
+    return Value::from_bool(values_equal(args[0], args[1]));
   }, 2, 2));
 
   def_global("memq", heap.make_subr("memq", [](VM &, uint32_t, Value *args) -> Value {
@@ -4997,105 +5008,31 @@ void VM::init_primitives() {
   }, 2, 2));
 
   auto subr_memv = [](VM &, uint32_t, Value *args) -> Value {
-    Value item = args[0];
-    Value cur = args[1];
-    while (Heap::is_cons(cur)) {
-      Value elem = Heap::car(cur);
-      bool match = (elem == item);
-      if (!match && elem.is_int() && item.is_double()) match = static_cast<double>(elem.as_int()) == item.as_double();
-      if (!match && elem.is_double() && item.is_int()) match = elem.as_double() == static_cast<double>(item.as_int());
-      if (!match && elem.is_double() && item.is_double()) match = elem.as_double() == item.as_double();
-      if (match) return cur;
-      cur = Heap::cdr(cur);
-    }
+    for (Value cur = args[1]; Heap::is_cons(cur); cur = Heap::cdr(cur))
+      if (values_eqv(Heap::car(cur), args[0])) return cur;
     return Value::boolean_false();
   };
   def_global("memv", heap.make_subr("memv", subr_memv, 2, 2));
 
   def_global("member", heap.make_subr("member", [](VM &, uint32_t, Value *args) -> Value {
-    auto eq_helper = [](auto &self, Value a, Value b) -> bool {
-      if (a.raw == b.raw) return true;
-      if (a.is_int() && b.is_double()) return static_cast<double>(a.as_int()) == b.as_double();
-      if (a.is_double() && b.is_int()) return a.as_double() == static_cast<double>(b.as_int());
-      if (a.is_double() && b.is_double()) return a.as_double() == b.as_double();
-      if (Heap::is_string(a) && Heap::is_string(b)) {
-        return a.as_ptr<ObjString>()->view() == b.as_ptr<ObjString>()->view();
-      }
-      if (Heap::is_cons(a) && Heap::is_cons(b)) {
-        return self(self, Heap::car(a), Heap::car(b)) && self(self, Heap::cdr(a), Heap::cdr(b));
-      }
-      if (Heap::is_vector(a) && Heap::is_vector(b)) {
-        ObjVector *va = a.as_ptr<ObjVector>();
-        ObjVector *vb = b.as_ptr<ObjVector>();
-        if (va->size != vb->size) return false;
-        for (uint32_t i = 0; i < va->size; ++i) {
-          if (!self(self, va->get(i), vb->get(i))) return false;
-        }
-        return true;
-      }
-      return false;
-    };
-    Value item = args[0];
-    Value cur = args[1];
-    while (Heap::is_cons(cur)) {
-      Value elem = Heap::car(cur);
-      if (eq_helper(eq_helper, elem, item)) return cur;
-      cur = Heap::cdr(cur);
-    }
+    for (Value cur = args[1]; Heap::is_cons(cur); cur = Heap::cdr(cur))
+      if (values_equal(Heap::car(cur), args[0])) return cur;
     return Value::boolean_false();
   }, 2, 2));
 
   auto subr_assv = [](VM &, uint32_t, Value *args) -> Value {
-    Value key = args[0];
-    Value cur = args[1];
-    while (Heap::is_cons(cur)) {
+    for (Value cur = args[1]; Heap::is_cons(cur); cur = Heap::cdr(cur)) {
       Value pair = Heap::car(cur);
-      if (Heap::is_cons(pair)) {
-        Value k = Heap::car(pair);
-        bool match = (k == key);
-        if (!match && k.is_int() && key.is_double()) match = static_cast<double>(k.as_int()) == key.as_double();
-        if (!match && k.is_double() && key.is_int()) match = k.as_double() == static_cast<double>(key.as_int());
-        if (!match && k.is_double() && key.is_double()) match = k.as_double() == key.as_double();
-        if (match) return pair;
-      }
-      cur = Heap::cdr(cur);
+      if (Heap::is_cons(pair) && values_eqv(Heap::car(pair), args[0])) return pair;
     }
     return Value::boolean_false();
   };
   def_global("assv", heap.make_subr("assv", subr_assv, 2, 2));
 
   def_global("assoc", heap.make_subr("assoc", [](VM &, uint32_t, Value *args) -> Value {
-    auto eq_helper = [](auto &self, Value a, Value b) -> bool {
-      if (a.raw == b.raw) return true;
-      if (a.is_int() && b.is_double()) return static_cast<double>(a.as_int()) == b.as_double();
-      if (a.is_double() && b.is_int()) return a.as_double() == static_cast<double>(b.as_int());
-      if (a.is_double() && b.is_double()) return a.as_double() == b.as_double();
-      if (Heap::is_string(a) && Heap::is_string(b)) {
-        return a.as_ptr<ObjString>()->view() == b.as_ptr<ObjString>()->view();
-      }
-      if (Heap::is_cons(a) && Heap::is_cons(b)) {
-        return self(self, Heap::car(a), Heap::car(b)) && self(self, Heap::cdr(a), Heap::cdr(b));
-      }
-      if (Heap::is_vector(a) && Heap::is_vector(b)) {
-        ObjVector *va = a.as_ptr<ObjVector>();
-        ObjVector *vb = b.as_ptr<ObjVector>();
-        if (va->size != vb->size) return false;
-        for (uint32_t i = 0; i < va->size; ++i) {
-          if (!self(self, va->get(i), vb->get(i))) return false;
-        }
-        return true;
-      }
-      return false;
-    };
-    Value key = args[0];
-    Value cur = args[1];
-    while (Heap::is_cons(cur)) {
+    for (Value cur = args[1]; Heap::is_cons(cur); cur = Heap::cdr(cur)) {
       Value pair = Heap::car(cur);
-      if (Heap::is_cons(pair)) {
-        Value k = Heap::car(pair);
-        if (eq_helper(eq_helper, k, key)) return pair;
-      }
-      cur = Heap::cdr(cur);
+      if (Heap::is_cons(pair) && values_equal(Heap::car(pair), args[0])) return pair;
     }
     return Value::boolean_false();
   }, 2, 2));
@@ -5513,7 +5450,7 @@ void VM::init_primitives() {
     GCGuard guard(vm.heap);
     auto entry = [&vm](const char *name, size_t v) {
       return vm.heap.cons(vm.heap.cons(Value::from_symbol_id(vm.intern(name)),
-                                       Value::from_double(static_cast<double>(v))),
+                                       vxs_integer(static_cast<int64_t>(v))),
                           Value::nil());
     };
     // Built back-to-front so the list reads in the order written here.
