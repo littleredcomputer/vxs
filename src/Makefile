@@ -130,6 +130,12 @@ test-gc-stress: vx-scheme
 	@echo "=== RUNNING THE SUITE UNDER --gc-stress (collect per allocation) ==="
 	$(Q)cd .. && ./src/vx-scheme --gc-stress testcases/run_suite.scm
 
+# The property layers at length: 2000 cases a property, under five seeds.
+# Not part of `make test`, which runs 100 cases under seed 0.
+test-props: vx-scheme
+	@echo "=== RUNNING THE PROPERTY LAYERS AT LENGTH ==="
+	$(Q)cd .. && ./src/vx-scheme testcases/run_props.scm
+
 test-gc:
 	@echo "=== RUNNING MARK-AND-SWEEP GC UNIT & STRESS TESTS ==="
 	$(Q)$(CXX) $(CXXFLAGS) vx_vm.cpp ../testcases/test_vx_gc.cpp -o test_gc && ./test_gc && rm test_gc

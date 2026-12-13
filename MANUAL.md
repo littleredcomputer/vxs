@@ -1955,6 +1955,72 @@ affordable. Not done because a joint chain is the smaller correct thing.
 
 ---
 
+## 5e. Property testing: a test case is a trace
+
+`lib/prop.scm` checks that a property holds over generated cases.
+
+```scheme
+(load "lib/prop.scm")
+
+;; fold-binary is layer 32's: (op (op (op init x0) x1) ...)
+(for-all "n-ary * is folded binary *, exactly" (list-of integer 0 6)
+  (lambda (xs) (eqv? (apply * xs) (fold-binary * 1 xs))))
+```
+
+**A generator is a generative function** (section 5), and the trace of its
+choices is the test case. This is Hypothesis's design in Gen's terms:
+Hypothesis records the sequence of random choices a generator made and
+reduces *that*, not the value it built (MacIver and Donaldson, "Test-Case
+Reduction via Test-Case Generation", ECOOP 2020). Here the choices are
+addressed. A shrinker, still to come, will edit a trace and replay it, so
+every smaller case is one the generator could have made.
+
+**The generators lean toward the edges**, as Hypothesis's do:
+
+- `integer`: small; within 2 of plus or minus 2^7, 2^8, …, 2^31, 2^47,
+  2^53, 2^63, …, 2^128; uniform over 32 or 48 bits; or a bignum of up to
+  256 bits.
+- `fixnum`: the same within the fixnum range.
+- `flonum`: signed zeros, the infinities, NaN, subnormals, the largest
+  double and the edges of exact integers in a double; an integer's
+  inexact value; any finite double; multiples of 1/8.
+- `number`: an exact integer or a flonum.
+- `(integer-between lo hi)`: leaning toward lo and hi.
+- `(one-of x …)`, `(list-of g lo hi)`.
+
+Each generator's first family is its simplest, so moving choices toward 0
+moves a case toward ordinary values. The exact distributions underneath
+are `(integer-in lo hi)` and `(weighted w …)`. They are host-only, so they
+have no fill or sum.
+
+**`for-all name gen property`** lives in `testcases/test_framework.scm`,
+on `(falsify gen property)` from the library, which returns `holds` or the
+first failing case. With a list of generators the property takes one
+argument per generator. Each case runs in its own fiber, so a contract
+violation fails the property instead of ending the run (section 3).
+`(assume ok)` discards a case, as Hypothesis's `assume` does, and a
+property that discards more than ten cases for each one it keeps fails.
+A failure shows the seed and case number, the arguments, what went wrong,
+and the trace's choices:
+
+```
+(falsified (seed 0 case 7) (args -0.0) (returned #f)
+           (choices ((:family) 1) ((:flonum :family) 0) ((:flonum :special) 1)))
+```
+
+Each case draws from the Threefry stream (`prop-seed`, case number), so
+the seed and the case number reproduce it. `prop-examples` (default 100)
+and `prop-seed` (default 0) are `define-once`, so a driver sets them
+before loading the library. `make test` runs layer 32 at the defaults;
+`make test-props` runs it on 2000 cases under each of five more seeds
+(`testcases/run_props.scm`), about 330,000 cases in 17 seconds.
+
+A failure found this way is kept as a plain assertion at the end of its
+layer, so it runs under every seed. Hypothesis keeps a database of failing
+examples for the same reason.
+
+---
+
 ## 6. Known gaps and open work
 
 What is wrong, what is missing, and what was decided about each. Kept here
@@ -2612,6 +2678,22 @@ spelling for an infinity, so a program with `inf` in it failed to compile.
 It now writes 17 digits, and the infinities and NaN by name. Guarded in
 layer 31, whose expected values come from Python's integers
 (31_bignums.py); r4rstest's bignum section now runs, and passes.
+
+#### ✅ Found by property testing: three wrong answers in `+`, `*` and `lcm` — **fixed**
+
+The first run of layer 32 (section 5e) found these:
+
+- `(+ -0.0)` was `0.0`. R7RS says `(+ z)` is `z`; the n-ary sum started
+  from `0.0`, and 0.0 + -0.0 is 0.0.
+- `(lcm 0 0)` aborted vxs. libtommath's `mp_lcm` divides by the gcd, and
+  vxs treats any libtommath error as fatal. Now any zero operand gives 0.
+- `+`, `-` and `*` over a mix of fixnums and flonums converted every
+  argument to a double first. So `(* 51427573 48906404 40414780 54856774
+  1.5)` rounded the product of the fixnums twice, and differed from
+  `(* (* (* (* 51427573 48906404) 40414780) 54856774) 1.5)` in the last
+  place. All three are now left folds of the binary operation (`arith_fold`).
+
+Each is guarded by a plain assertion at the end of layer 32.
 
 #### ⚠️ Open: found on short programs typed one line at a time
 

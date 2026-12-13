@@ -1679,11 +1679,42 @@ static Value num_fold(VM &vm, uint32_t argc, Value *args, ArithOp op) {
   return acc;
 }
 
-static bool any_bignum(uint32_t argc, Value *args) {
-  for (uint32_t i = 0; i < argc; ++i)
-    if (Heap::is_bignum(args[i])) return true;
-  return false;
+// The general path of + - and *, for argc >= 1: (op a b c) is
+// (op (op a b) c), as with the binary operation. Fixnums fold in int64
+// while no step wraps, and flonums in double starting from the first
+// argument; any other mix folds one num_arith step at a time. These used
+// to start + from 0.0, so (+ -0.0) was 0.0, and to convert every argument
+// to a double first, which rounds a product of fixnums before it is done.
+// Each step is checked: the int64 product of (* 65536 65536 65536 65536)
+// wraps to 0 only at its fourth factor, past any test at the end.
+static Value arith_fold(VM &vm, uint32_t argc, Value *args, ArithOp op, const char *who) {
+  bool all_int = true, all_double = true;
+  for (uint32_t i = 0; i < argc; ++i) {
+    if (!vxs_is_number(args[i])) return vm.numeric_contract(who, args[i]);
+    all_int = all_int && args[i].is_int();
+    all_double = all_double && args[i].is_double();
+  }
+  if (all_int) {
+    int64_t acc = args[0].as_int();
+    bool wrapped = false;
+    for (uint32_t i = 1; i < argc && !wrapped; ++i) {
+      const int64_t x = args[i].as_int();
+      wrapped = op == ArithOp::Add ? __builtin_add_overflow(acc, x, &acc)
+              : op == ArithOp::Sub ? __builtin_sub_overflow(acc, x, &acc)
+                                   : __builtin_mul_overflow(acc, x, &acc);
+    }
+    if (!wrapped) return vxs_integer(vm, acc);
+  } else if (all_double) {
+    double acc = args[0].as_double();
+    for (uint32_t i = 1; i < argc; ++i) {
+      const double x = args[i].as_double();
+      acc = op == ArithOp::Add ? acc + x : op == ArithOp::Sub ? acc - x : acc * x;
+    }
+    return Value::from_double(acc);
+  }
+  return num_fold(vm, argc, args, op);
 }
+
 
 static Value exact_negate(VM &vm, Value a) {
   if (a.is_int()) return vxs_integer(vm, -a.as_int());
@@ -2170,28 +2201,7 @@ void VM::init_primitives() {
     if (argc == 2 && args[0].is_immediate_number() && args[1].is_immediate_number())
       return Value::from_double(args[0].as_immediate_real() + args[1].as_immediate_real());
     if (argc == 0) return Value::from_int(0);
-    bool all_int = true, big = false;
-    int64_t isum = 0;
-    double dsum = 0.0;
-    for (uint32_t i = 0; i < argc; ++i) {
-      Value a = args[i];
-      if (a.is_immediate_number()) {
-        dsum += a.as_immediate_real();
-        // Checked, like *: an int64 sum of fixnums can wrap only past
-        // 2^16 arguments, but wrapping is silent.
-        if (!a.is_int() || (all_int && __builtin_add_overflow(isum, a.as_int(), &isum))) all_int = false;
-      } else if (Heap::is_bignum(a)) {
-        big = true;
-      } else {
-        return vm.numeric_contract("+", a);
-      }
-    }
-    if (big) return num_fold(vm, argc, args, ArithOp::Add);
-    if (all_int) return vxs_integer(vm, isum);
-    // Fixnums wrapped past int64 with no flonum: the exact sum, in a fold.
-    for (uint32_t i = 0; i < argc; ++i)
-      if (args[i].is_double()) return Value::from_double(dsum);
-    return num_fold(vm, argc, args, ArithOp::Add);
+    return arith_fold(vm, argc, args, ArithOp::Add, "+");
   };
   def_global("+", heap.make_subr("+", subr_add, 0, UINT32_MAX));
 
@@ -2203,30 +2213,12 @@ void VM::init_primitives() {
     // Two immediates, not both fixnums: a flonum result.
     if (argc == 2 && args[0].is_immediate_number() && args[1].is_immediate_number())
       return Value::from_double(args[0].as_immediate_real() - args[1].as_immediate_real());
-    for (uint32_t i = 0; i < argc; ++i) {
-      if (!vxs_is_number(args[i])) return vm.numeric_contract("-", args[i]);
-    }
     if (argc == 1) {
       if (vxs_is_exact_integer(args[0])) return exact_negate(vm, args[0]);
+      if (!args[0].is_double()) return vm.numeric_contract("-", args[0]);
       return Value::from_double(-args[0].as_double());
     }
-    bool all_int = true;
-    for (uint32_t i = 0; i < argc; ++i) {
-      if (!args[i].is_int()) { all_int = false; break; }
-    }
-    if (all_int) {
-      int64_t isum = args[0].as_int();
-      bool wrapped = false;
-      for (uint32_t i = 1; i < argc && !wrapped; ++i)
-        wrapped = __builtin_sub_overflow(isum, args[i].as_int(), &isum);
-      if (!wrapped) return vxs_integer(vm, isum);
-    }
-    if (!any_bignum(argc, args) && !all_int) {
-      double dsum = args[0].as_immediate_real();
-      for (uint32_t i = 1; i < argc; ++i) dsum -= args[i].as_immediate_real();
-      return Value::from_double(dsum);
-    }
-    return num_fold(vm, argc, args, ArithOp::Sub);
+    return arith_fold(vm, argc, args, ArithOp::Sub, "-");
   };
   def_global("-", heap.make_subr("-", subr_sub, 1, UINT32_MAX));
 
@@ -2241,26 +2233,7 @@ void VM::init_primitives() {
       return Value::from_double(args[0].as_immediate_real() * args[1].as_immediate_real());
     }
     if (argc == 0) return Value::from_int(1);
-    bool all_int = true;
-    int64_t iprod = 1;
-    for (uint32_t i = 0; i < argc; ++i) {
-      if (!vxs_is_number(args[i])) return vm.numeric_contract("*", args[i]);
-      if (!args[i].is_int()) all_int = false;
-      // Check EVERY step: from the third factor on, an int64 product can
-      // wrap before a range test at the end sees it. (* 65536 65536 65536
-      // 65536) was an exact 0, and a wrapped zero passes any range test.
-      if (all_int && __builtin_mul_overflow(iprod, args[i].as_int(), &iprod)) {
-        // Past int64 with fixnums only: the exact product, in a fold.
-        return num_fold(vm, argc, args, ArithOp::Mul);
-      }
-    }
-    if (all_int) return vxs_integer(vm, iprod);
-    if (!any_bignum(argc, args)) {
-      double dprod = 1.0;
-      for (uint32_t i = 0; i < argc; ++i) dprod *= args[i].as_immediate_real();
-      return Value::from_double(dprod);
-    }
-    return num_fold(vm, argc, args, ArithOp::Mul);
+    return arith_fold(vm, argc, args, ArithOp::Mul, "*");
   };
   def_global("*", heap.make_subr("*", subr_mul, 0, UINT32_MAX));
 
@@ -2486,8 +2459,12 @@ void VM::init_primitives() {
       if (!integer_operand(vm, args[i], "lcm", x)) return Value::unspecified();
       exact = exact && x.exact;
       if (exact) {
+        // mp_lcm divides by the gcd, so it refuses two zeros; and once any
+        // operand is 0, so is the lcm. (lcm 0 0) used to abort vxs.
         MpTemp t;
-        mp_ok(mp_lcm(&l.z, vxs_as_mp(args[i], t), &l.z));  // never negative
+        const mp_int *x = vxs_as_mp(args[i], t);
+        if (mp_iszero(&l.z) || mp_iszero(x)) mp_zero(&l.z);
+        else mp_ok(mp_lcm(&l.z, x, &l.z));  // never negative
       }
       ld = (ld == 0.0 || x.d == 0.0) ? 0.0 : std::fabs(ld / gcd_double(ld, x.d) * x.d);
     }

@@ -51,6 +51,13 @@
 (define (assert-false name actual)
   (assert-equal name #f (if actual #t #f)))
 
+;; (for-all name generator property): the property holds for every case
+;; the generator makes, prop-examples of them. Built on falsify, from
+;; lib/prop.scm, which a layer using this loads; a failure shows the case's
+;; seed and number, its arguments, what went wrong, and its choices.
+(define (for-all name gen property)
+  (assert-equal name 'holds (falsify gen property)))
+
 (define (suite-summary)
   (display "─── Suite Result: ")
   (display *current-suite-passed*)
