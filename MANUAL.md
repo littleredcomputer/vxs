@@ -1972,26 +1972,42 @@ choices is the test case. This is Hypothesis's design in Gen's terms:
 Hypothesis records the sequence of random choices a generator made and
 reduces *that*, not the value it built (MacIver and Donaldson, "Test-Case
 Reduction via Test-Case Generation", ECOOP 2020). Here the choices are
-addressed. A shrinker, still to come, will edit a trace and replay it, so
-every smaller case is one the generator could have made.
+addressed. The shrinker edits a failing trace and replays it, so every
+smaller case is one the generator could have made.
 
 **The generators lean toward the edges**, as Hypothesis's do:
 
-- `integer`: small; within 2 of plus or minus 2^7, 2^8, …, 2^31, 2^47,
-  2^53, 2^63, …, 2^128; uniform over 32 or 48 bits; or a bignum of up to
-  256 bits.
-- `fixnum`: the same within the fixnum range.
+- `(integer-between lo hi)`: an exact integer that leans toward the
+  edges: near 0; within 2 of lo, of hi, and of plus or minus 2^7, 2^8, …,
+  2^31, 2^47, 2^53, 2^63, …, 2^128; or uniform over [-2^b, 2^b] for b from
+  16 to 256, and over [lo, hi]. It is one distribution, whose score is the
+  mixture's exact log-probability, so its value is one choice and shrinks
+  straight toward 0.
+- `integer` is `integer-between` over 256 bits; `fixnum`, over the
+  fixnum range.
 - `flonum`: signed zeros, the infinities, NaN, subnormals, the largest
   double and the edges of exact integers in a double; an integer's
   inexact value; any finite double; multiples of 1/8.
 - `number`: an exact integer or a flonum.
-- `(integer-between lo hi)`: leaning toward lo and hi.
 - `(one-of x …)`, `(list-of g lo hi)`.
 
-Each generator's first family is its simplest, so moving choices toward 0
-moves a case toward ordinary values. The exact distributions underneath
-are `(integer-in lo hi)` and `(weighted w …)`. They are host-only, so they
-have no fill or sum.
+A generator may be a distribution or a generative function. The exact
+distributions are `integer-between`, `(integer-in lo hi)` (uniform) and
+`(weighted w …)`; they are host-only, so they have no fill or sum. Where a
+generator chooses a family first, its first family is its simplest.
+
+**Shrinking** follows Hypothesis. A failing trace is edited and replayed,
+and an edit is kept when the property still fails and the trace's choices
+got smaller in shortlex order: fewer choices first, then, choice by choice,
+nearer their simplest values (the integer nearest 0, or the first of a
+`weighted`). There are two edits. One deletes a part of a generator that
+addresses its parts 0, 1, 2, …, as `list-of` does, lowering its count with
+it. The other moves a choice to its simplest value, or toward it by binary
+search. A replay takes each recorded value its distribution can still
+produce, and the simplest value where there is none. `(< a 1000)` over
+`integer` shrinks to 1000 from wherever it failed, and `(not (memv 7 xs))`
+to `(7)`. `prop-shrink-budget` (default 5000) caps the property calls one
+failure may spend.
 
 **`for-all name gen property`** lives in `testcases/test_framework.scm`,
 on `(falsify gen property)` from the library, which returns `holds` or the
@@ -2004,14 +2020,17 @@ A failure shows the seed and case number, the arguments, what went wrong,
 and the trace's choices:
 
 ```
-(falsified (seed 0 case 7) (args -0.0) (returned #f)
+(falsified (seed 0 case 7) (args -0.0) (returned #f) (unshrunk -0.0)
            (choices ((:family) 1) ((:flonum :family) 0) ((:flonum :special) 1)))
 ```
+
+The arguments are the shrunk case's, and `unshrunk` gives the case as
+first found.
 
 Each case draws from the Threefry stream (`prop-seed`, case number), so
 the seed and the case number reproduce it. `prop-examples` (default 100)
 and `prop-seed` (default 0) are `define-once`, so a driver sets them
-before loading the library. `make test` runs layer 32 at the defaults;
+before loading the library. `make test` runs layer 32 at the defaults, and layer 33 tests the engine;
 `make test-props` runs it on 2000 cases under each of five more seeds
 (`testcases/run_props.scm`), about 330,000 cases in 17 seconds.
 

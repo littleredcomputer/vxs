@@ -128,7 +128,7 @@ test-r4rs: vx-scheme
 # (--gc-every, --gc-poison, and guard malloc).
 test-gc-stress: vx-scheme
 	@echo "=== RUNNING THE SUITE UNDER --gc-stress (collect per allocation) ==="
-	$(Q)cd .. && ./src/vx-scheme --gc-stress testcases/run_suite.scm
+	$(Q)cd .. && ./src/vx-scheme --gc-stress testcases/run_suite_gc_stress.scm
 
 # The property layers at length: 2000 cases a property, under five seeds.
 # Not part of `make test`, which runs 100 cases under seed 0.

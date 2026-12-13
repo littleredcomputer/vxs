@@ -40,6 +40,7 @@
 (load "testcases/suite/30_exact_integers.scm")
 (load "testcases/suite/31_bignums.scm")
 (load "testcases/suite/32_number_properties.scm")
+(load "testcases/suite/33_prop.scm")
 
 (if (total-summary)
     (display "\n>>> ALL SUITES COMPLETED WITH ZERO ERRORS.\n\n")

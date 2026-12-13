@@ -84,9 +84,74 @@
                (unsupported 'fill form)
                (unsupported 'sum form))))
 
-;;--- generators ---------------------------------------------------------
-;; Each generator's first family is its simplest, so a shrinker moving
-;; choices toward 0 moves cases toward small, ordinary values.
+;; (integer-between lo hi): an exact integer in [lo, hi] that leans toward
+;; the edges, Hypothesis's integers(min_value, max_value). The lean is in
+;; the sampler, not in the shape of the trace: the value is one choice, so
+;; a shrinker moves it straight toward the simplest value (the one nearest
+;; 0) by binary search, wherever the sampler found it. A family chosen
+;; first, then a value within it, cannot shrink from one family's case to
+;; another's.
+;;
+;; The sampler is a mixture: values near 0; values within 2 of lo, of hi,
+;; and of plus or minus a boundary power of two; and uniform values over
+;; [-2^b, 2^b] for several b, and over [lo, hi]. The score is the mixture's
+;; exact log-probability.
+
+;; Exponents where a representation changes: byte, 16 and 32 bits, the
+;; fixnum's 48, a double's 53-bit mantissa, int64, and past them.
+(define boundary-exponents '(7 8 15 16 31 32 47 48 52 53 54 62 63 64 65 100 127 128))
+(define scale-exponents '(16 31 47 64 128 256))
+
+(define (integer-between lo hi)
+  (let* ((in? (lambda (v) (<= lo v hi)))
+         (small (filter in? (let loop ((i -10) (acc '())) (if (> i 10) acc (loop (+ i 1) (cons i acc))))))
+         (edges (filter in? (append
+                             (map (lambda (j) (+ lo j)) '(0 1 2))
+                             (map (lambda (j) (- hi j)) '(0 1 2))
+                             (apply append
+                                    (map (lambda (e)
+                                           (let ((p (expt 2 e)))
+                                             (apply append (map (lambda (j) (list (+ p j) (- j p))) '(-2 -1 0 1 2)))))
+                                         boundary-exponents)))))
+         (ranges (filter (lambda (r) (<= (car r) (cdr r)))
+                         (cons (cons lo hi)
+                               (map (lambda (e) (cons (max lo (- (expt 2 e))) (min hi (expt 2 e))))
+                                    scale-exponents))))
+         ;; (weight . component): a component is a list of values or a range.
+         (parts (append (if (null? small) '() (list (cons 3 small)))
+                        (if (null? edges) '() (list (cons 3 edges)))
+                        (map (lambda (r) (cons 1 r)) ranges)))
+         (total (apply + (map car parts)))
+         (form (list 'integer-between lo hi)))
+    (define (part-probability part v)
+      (let ((c (cdr part)))
+        (if (list? c)
+            (/ (inexact (length (filter (lambda (x) (= x v)) c))) (length c))
+            (if (<= (car c) v (cdr c)) (/ 1.0 (inexact (+ (- (cdr c) (car c)) 1))) 0.0))))
+    (make-dist form
+               (lambda (k)
+                 (let pick ((r (random-below k total)) (ps parts))
+                   (if (< r (car (car ps)))
+                       (let ((c (cdr (car ps))))
+                         (if (list? c)
+                             (list-ref c (random-below k (length c)))
+                             (+ (car c) (random-below k (+ (- (cdr c) (car c)) 1)))))
+                       (pick (- r (car (car ps))) (cdr ps)))))
+               (lambda (v)
+                 (if (and (exact-integer? v) (in? v))
+                     (log (/ (apply + (map (lambda (p) (* (car p) (part-probability p v))) parts))
+                             total))
+                     -inf))
+               (unsupported 'fill form)
+               (unsupported 'sum form))))
+
+(define fixnum-min (- (expt 2 47)))
+(define fixnum-max (- (expt 2 47) 1))
+
+;; An exact integer, of up to 256 bits.
+(define integer (integer-between (- (expt 2 256)) (expt 2 256)))
+;; An exact integer within the fixnum range.
+(define fixnum (integer-between fixnum-min fixnum-max))
 
 ;; (one-of x ...): one of the given values, the first being the simplest.
 (define-gen (one-of . xs)
@@ -98,39 +163,6 @@
 (define (signed negative? n) (if negative? (- n) n))
 
 (define (negative-choice) (= 1 (at :sign (integer-in 0 1))))
-
-;; Exponents where a representation changes: byte, 16 and 32 bits, the
-;; fixnum's 48, a double's 53-bit mantissa, int64, and past them.
-(define boundary-exponents '(7 8 15 16 31 32 47 48 52 53 54 62 63 64 65 100 127 128))
-(define fixnum-exponents '(7 8 15 16 31 32 46 47))
-
-(define fixnum-min (- (expt 2 47)))
-(define fixnum-max (- (expt 2 47) 1))
-
-;; An exact integer: small; within 2 of plus or minus a boundary power of
-;; two; uniform over 32 or 48 bits; or a bignum of 48 to 256 bits.
-(define-gen (integers)
-  (case (at :family (weighted 3 3 1 1 2))
-    ((0) (at :small (integer-in -10 10)))
-    ((1) (let* ((p (expt 2 (pick boundary-exponents :exponent)))
-                (negative (negative-choice)))
-           (+ (signed negative p) (at :offset (integer-in -2 2)))))
-    ((2) (at :int32 (integer-in (- (expt 2 31)) (expt 2 31))))
-    ((3) (at :fixnum (integer-in fixnum-min fixnum-max)))
-    (else (let* ((bits (at :bits (integer-in 48 256)))
-                 (m (at :magnitude (integer-in 0 (expt 2 bits)))))
-            (signed (negative-choice) m)))))
-(define integer (integers))
-
-;; An exact integer within the fixnum range, leaning toward its edges.
-(define-gen (fixnums)
-  (case (at :family (weighted 3 3 1))
-    ((0) (at :small (integer-in -10 10)))
-    ((1) (let* ((p (expt 2 (pick fixnum-exponents :exponent)))
-                (negative (negative-choice)))
-           (max fixnum-min (min fixnum-max (+ (signed negative p) (at :offset (integer-in -2 2)))))))
-    (else (at :fixnum (integer-in fixnum-min fixnum-max)))))
-(define fixnum (fixnums))
 
 ;; Spelled out: the reader takes +inf and nan for numbers (strtod reads
 ;; them), so they cannot be names. Reader decision 11 is still open.
@@ -164,14 +196,6 @@
            (signed negative x)))
     (else (* 0.125 (inexact (at :eighths (integer-in -1000 1000)))))))
 (define flonum (flonums))
-
-;; (integer-between lo hi): an exact integer in [lo, hi], leaning toward
-;; the ends: Hypothesis's integers(min_value, max_value).
-(define-gen (integer-between lo hi)
-  (case (at :family (weighted 2 1 1))
-    ((0) (at :uniform (integer-in lo hi)))
-    ((1) (min hi (+ lo (at :above-lo (integer-in 0 2)))))
-    (else (max lo (- hi (at :below-hi (integer-in 0 2)))))))
 
 ;; A number: an exact integer or a double, equally often.
 (define-gen (numbers)
@@ -211,33 +235,231 @@
     (let ((r (touch/or-error f)))
       (if (error-object? r) (list 'raised (error-object-message r)) r))))
 
+;;--- traces ---------------------------------------------------------------
+;; A trace maps each address to a choice, {:form f :retval v}, or to the
+;; trace of a nested generator, and :retval to the generator's value. A
+;; choice keeps its distribution's form, so that a shrinker knows what
+;; simpler means for it.
+
+(define (choice? x) (and (map? x) (map-has? x :form)))
+
+;; Whether d can produce v at all.
+(define (possible? d v)
+  (let ((s (d:score d v)))
+    (and (= s s) (> s (- positive-infinity)))))
+
+;; The stepper behind every case, drawing and replaying alike. At each
+;; address it takes the value `choices` holds there, if d can produce it;
+;; failing that, the simplest value d has when `simplify` is set (a shrinker
+;; replaying an edited trace); failing that, a fresh draw from k. A nested
+;; generator gets its own stream, by rng-split! as in lib/gen.scm, and the
+;; choices recorded under its address.
+(define (prop-stepper choices k simplify)
+  (let ((tr (map-copy {})))
+    (make-stepper
+     (lambda (d)
+       (let* ((address (car d))
+              (thing (cadr d))
+              (old (if (map-has? choices address) (map-ref choices address) #f)))
+         (cond
+          ((distribution? thing)
+           (let* ((form (dist-form thing))
+                  (v (cond ((and (choice? old) (possible? thing (map-ref old :retval)))
+                            (map-ref old :retval))
+                           ((and simplify (simplest form)) (simplest form))
+                           (else (d:sample thing k)))))
+             (map-set! tr address {:form form :retval v})
+             v))
+          ((generative-function? thing)
+           (let ((sub (gf-driver thing
+                                 (prop-stepper (if (and old (not (choice? old))) old (map-copy {}))
+                                               (rng-split! k) simplify))))
+             (map-set! tr address sub)
+             (map-ref sub :retval)))
+          (else (raise `(prop: not a distribution or generator ,d))))))
+     (lambda (d)
+       (map-set! tr :retval d)
+       tr))))
+
 ;; One case: its trace, drawn from stream (seed, i).
 (define (prop-case gen seed i)
-  (gf-driver gen (sample-stepper (rng-make 0 seed i))))
+  (gf-driver gen (prop-stepper (map-copy {}) (rng-make 0 seed i) #f)))
 
-;; A trace's choices as (path value) lists, in the order they were made. A
-;; choice is a map holding just :score and :retval; anything else at an
-;; address is a nested generator's trace.
+;; A trace's choices as (path form value) lists, in the order made.
 (define (trace-choices tr)
   (let walk ((tr tr) (path '()) (acc '()))
     (let loop ((keys (map-keys tr)) (acc acc))
       (cond
        ((null? keys) acc)
-       ((memq (car keys) '(:score :retval)) (loop (cdr keys) acc))
+       ((eq? (car keys) :retval) (loop (cdr keys) acc))
        (else
         (let ((v (map-ref tr (car keys)))
               (p (append path (list (car keys)))))
           (loop (cdr keys)
-                (if (= (map-count v) 2)
-                    (append acc (list (list p (map-ref v :retval))))
+                (if (choice? v)
+                    (append acc (list (list p (map-ref v :form) (map-ref v :retval))))
                     (walk v p acc)))))))))
 
-;; (falsify gen property): 'holds, or the first failing case. gen is a
-;; generative function, whose value is passed to property, or a list of
-;; them, whose values are passed as separate arguments.
+;;--- shrinking --------------------------------------------------------------
+;; A failing trace is edited and replayed, and an edit is kept when the
+;; property still fails and the trace got smaller. Smaller is Hypothesis's
+;; shortlex order on the choices: fewer of them, then, choice by choice in
+;; the order they were made, nearer their simplest values. A replay can
+;; reach only cases the generator could have made, so a shrunk case is
+;; always a valid one.
+
+;; The simplest value a distribution can take, by its form, or #f if it has
+;; none worth moving toward (a real-valued draw is left as it is).
+(define (simplest form)
+  (case (car form)
+    ((integer-in integer-between) (max (cadr form) (min (caddr form) 0)))
+    ((weighted) 0)
+    (else #f)))
+
+;; How far a choice is from its simplest value: what shortlex compares.
+(define (distance form v)
+  (let ((s (simplest form)))
+    (if (and s (exact-integer? v)) (abs (- v s)) 0)))
+
+(define (trace-size tr)
+  (map (lambda (c) (distance (cadr c) (caddr c))) (trace-choices tr)))
+
+(define (shortlex<? a b)
+  (cond ((< (length a) (length b)) #t)
+        ((> (length a) (length b)) #f)
+        (else (let loop ((a a) (b b))
+                (cond ((null? a) #f)
+                      ((< (car a) (car b)) #t)
+                      ((> (car a) (car b)) #f)
+                      (else (loop (cdr a) (cdr b))))))))
+
+;; A copy of tr with the node at path replaced by (f node).
+(define (trace-update tr path f)
+  (if (null? path)
+      (f tr)
+      (let ((c (map-copy tr)))
+        (map-set! c (car path) (trace-update (map-ref tr (car path)) (cdr path) f))
+        c)))
+
+;; Node minus its integer address i, the ones after it moved down by one:
+;; deleting an element of a list-of, or of any generator that addresses
+;; its parts 0, 1, 2, ... A choice beside them whose value is their number
+;; (list-of's :length) is taken to be their count and lowered with them;
+;; otherwise the replay would refill the gap with a simplest element.
+(define (without node i)
+  (let ((c (map-copy node))
+        (n (let count ((j 0)) (if (map-has? node j) (count (+ j 1)) j))))
+    (map-delete! c i)
+    (let loop ((j (+ i 1)))
+      (if (map-has? c j)
+          (begin (map-set! c (- j 1) (map-ref c j))
+                 (map-delete! c j)
+                 (loop (+ j 1)))))
+    (for-each (lambda (key)
+                (let ((v (map-ref c key)))
+                  (if (and (not (exact-integer? key)) (choice? v) (eqv? (map-ref v :retval) n))
+                      (map-set! c key {:form (map-ref v :form) :retval (- n 1)}))))
+              (map-keys c))
+    c))
+
+;; Every node of tr with integer addresses, as (path . count).
+(define (indexed-nodes tr)
+  (let walk ((tr tr) (path '()) (acc '()))
+    (let loop ((keys (map-keys tr)) (acc acc))
+      (cond
+       ((null? keys)
+        (let ((n (let count ((i 0)) (if (map-has? tr i) (count (+ i 1)) i))))
+          (if (> n 0) (cons (cons path n) acc) acc)))
+       ((eq? (car keys) :retval) (loop (cdr keys) acc))
+       (else
+        (let ((v (map-ref tr (car keys))))
+          (loop (cdr keys)
+                (if (choice? v) acc (walk v (append path (list (car keys))) acc)))))))))
+
+(define-once prop-shrink-budget 5000)  ; property calls, at most, per failure
+
+;; (shrink g tr outcome make-k property many): the smallest failing trace
+;; reachable from tr, and its outcome, as (trace . outcome). make-k gives
+;; each replay the case's stream afresh, since drawing changes a stream.
+(define (shrink g tr outcome make-k property many)
+  (let ((best tr) (best-outcome outcome) (calls 0))
+    ;; Replay an edited trace; keep it if it fails and is smaller.
+    (define (try! edited)
+      (and (< calls prop-shrink-budget)
+           (begin
+             (set! calls (+ calls 1))
+             (let* ((t (gf-driver g (prop-stepper edited (make-k) #t)))
+                    (v (map-ref t :retval))
+                    (o (prop-outcome property (if many v (list v)))))
+               (and (not (memq o '(holds rejected)))
+                    (shortlex<? (trace-size t) (trace-size best))
+                    (begin (set! best t) (set! best-outcome o) #t))))))
+    ;; Delete elements, last first, so that the indices still to try stay put.
+    (define (delete-pass!)
+      (let ((improved #f))
+        (for-each
+         (lambda (node)
+           (let loop ((i (- (cdr node) 1)))
+             (if (>= i 0)
+                 (begin
+                   (if (and (map-has? (trace-at best (car node)) i)
+                            (try! (trace-update best (car node) (lambda (n) (without n i)))))
+                       (set! improved #t))
+                   (loop (- i 1))))))
+         (indexed-nodes best))
+        improved))
+    ;; Move each choice toward its simplest value: straight there if that
+    ;; still fails, else by binary search between it and where it is.
+    (define (minimize-pass!)
+      (let ((improved #f))
+        (for-each
+         (lambda (c)
+           ;; Read afresh: an earlier edit in this pass may have changed it.
+           (let* ((path (car c))
+                  (leaf (trace-at* best path)))
+             (if (choice? leaf)
+                 (let* ((form (map-ref leaf :form))
+                        (s (simplest form))
+                        (v (map-ref leaf :retval)))
+                   (define (set-to w) (trace-update best path (lambda (l) {:form form :retval w})))
+                   (if (and s (exact-integer? v) (not (= v s)))
+                       (if (try! (set-to s))
+                           (set! improved #t)
+                           ;; lo passes, hi fails; both measured from s.
+                           (let search ((lo 0) (hi (abs (- v s))))
+                             (if (> (- hi lo) 1)
+                                 (let* ((mid (quotient (+ lo hi) 2))
+                                        (w (if (< v s) (- s mid) (+ s mid))))
+                                   (if (try! (set-to w))
+                                       (begin (set! improved #t) (search lo mid))
+                                       (search mid hi)))))))))))
+         (trace-choices best))
+        improved))
+    (let loop ()
+      (if (and (< calls prop-shrink-budget)
+               (let* ((d (delete-pass!)) (m (minimize-pass!))) (or d m)))
+          (loop)))
+    (cons best best-outcome)))
+
+(define (trace-at tr path)
+  (if (null? path) tr (trace-at (map-ref tr (car path)) (cdr path))))
+
+;; trace-at, or #f where the path no longer leads anywhere.
+(define (trace-at* tr path)
+  (cond ((null? path) tr)
+        ((and (map? tr) (map-has? tr (car path))) (trace-at* (map-ref tr (car path)) (cdr path)))
+        (else #f)))
+
+;;--- running a property -----------------------------------------------------
+
+;; (falsify gen property): 'holds, or the first failing case, shrunk. gen
+;; is a generative function, whose value is passed to property, or a list
+;; of them, whose values are passed as separate arguments.
 (define (falsify gen property)
   (let* ((many (list? gen))
-         (g (if many (tuple-of gen) gen)))
+         (g (cond (many (tuple-of gen))
+                  ((distribution? gen) ((gf (lambda () (at :value gen)))))
+                  (else gen))))
     (let loop ((i 0) (passed 0) (rejected 0))
       (cond
        ((>= passed prop-examples) 'holds)
@@ -253,8 +475,12 @@
             ((holds) (loop (+ i 1) (+ passed 1) rejected))
             ((rejected) (loop (+ i 1) passed (+ rejected 1)))
             (else
-             (list 'falsified
-                   (list 'seed prop-seed 'case i)
-                   (cons 'args args)
-                   outcome
-                   (cons 'choices (trace-choices tr)))))))))))
+             (let* ((small (shrink g tr outcome (lambda () (rng-make 0 prop-seed i)) property many))
+                    (sv (map-ref (car small) :retval)))
+               (list 'falsified
+                     (list 'seed prop-seed 'case i)
+                     (cons 'args (if many sv (list sv)))
+                     (cdr small)
+                     (cons 'unshrunk args)
+                     (cons 'choices (map (lambda (c) (list (car c) (caddr c)))
+                                         (trace-choices (car small))))))))))))))
