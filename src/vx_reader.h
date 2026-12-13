@@ -483,8 +483,9 @@ private:
     char *endptr = nullptr;
     const char *begin = token.data();
 
-    // Check if it looks like an integer. Fixnums are 32-bit (see
-    // Value::from_int), and anything wider becomes a flonum — the same
+    // Check if it looks like an integer. Fixnums are 48-bit (see
+    // Value::from_int), and anything wider becomes a flonum (until
+    // bignums) — the same
     // promotion arithmetic already performs on overflow. Truncating to
     // int32_t here instead, as this used to, silently read 4294967295 as
     // -1 and 2147483648 as -2147483648: a literal quietly becoming a
@@ -493,8 +494,8 @@ private:
     long long int_val = std::strtoll(begin, &endptr, 10);
     if (endptr == begin + token.size()) {
       if (errno != ERANGE &&
-          int_val >= INT32_MIN && int_val <= INT32_MAX) {
-        return Value::from_int(static_cast<int32_t>(int_val));
+          Value::fits_fixnum(int_val)) {
+        return Value::from_int(int_val);
       }
       // Too wide for a fixnum — reparse as a double so magnitudes beyond
       // long long (1e30, say) land correctly rather than clamping.

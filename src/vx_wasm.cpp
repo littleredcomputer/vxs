@@ -1475,11 +1475,11 @@ static void register_wasm_primitives(VM &vm) {
     if (sh->released) vm.raise_contract("gpu-draw-instances!: shader handle was released");
     ObjBytes *b = vm.require_bytes(args[2], "gpu-draw-instances!");
     if (!b) return Value::boolean_false();
-    if (!args[3].is_int()) {
+    if (!vxs_is_int32(args[3])) {
       vm.raise_contract("gpu-draw-instances!: expected an integer instance count, got " +
                         vm.format_value(args[3]));
     }
-    int32_t instances = args[3].as_int();
+    int32_t instances = static_cast<int32_t>(args[3].as_int());
     if (instances < 0) {
       vm.raise_contract("gpu-draw-instances!: instance count cannot be negative");
     }
@@ -1564,7 +1564,7 @@ static void register_wasm_primitives(VM &vm) {
     }
     ObjHandle *sh = args[2].as_ptr<ObjHandle>();
     if (sh->released) vm.raise_contract("gpu-wrangle!: shader handle was released");
-    if (!args[3].is_int()) {
+    if (!vxs_is_int32(args[3])) {
       vm.raise_contract("gpu-wrangle!: expected an integer point count, got " +
                         vm.format_value(args[3]));
     }
@@ -1577,8 +1577,12 @@ static void register_wasm_primitives(VM &vm) {
     int seed = 0;
     if (argc > 5) {
       // A non-number used to reach as_double() and abort the VM.
-      seed = args[5].is_int() ? args[5].as_int()
-                              : static_cast<int>(vxs_real_or_raise(vm, args[5], "gpu-wrangle!"));
+      // Wraps modulo 2^32: a seed's bits are what matter. as_int() of a
+      // flonum saturates rather than overflow a cast.
+      int64_t s64 = args[5].is_int()
+          ? args[5].as_int()
+          : Value::from_double(vxs_real_or_raise(vm, args[5], "gpu-wrangle!")).as_int();
+      seed = static_cast<int>(static_cast<uint32_t>(s64));
     }
     // Optional parameter block: eight floats the caller owns and rewrites
     // in place between frames, so a live knob costs a 32-byte copy rather
@@ -1596,11 +1600,11 @@ static void register_wasm_primitives(VM &vm) {
     // N frames — which is why this cannot be done from the caller's side.
     int steps = 1;
     if (argc > 7) {
-      if (!args[7].is_int() || args[7].as_int() < 1) {
+      if (!vxs_is_int32(args[7]) || args[7].as_int() < 1) {
         vm.raise_contract("gpu-wrangle!: expected a positive substep count, got " +
                           vm.format_value(args[7]));
       }
-      steps = args[7].as_int();
+      steps = static_cast<int>(args[7].as_int());
     }
     // Optional scratch buffer, bound at 2. Present only when the kernel
     // declares attributes: a shader that never mentions binding 2 must
@@ -1627,7 +1631,7 @@ static void register_wasm_primitives(VM &vm) {
       shared_id = static_cast<int>(sd->id);
     }
     int rc = js_gpu_wrangle(static_cast<int>(d->id), static_cast<int>(b->id),
-                            static_cast<int>(sh->id), args[3].as_int(), t, seed,
+                            static_cast<int>(sh->id), static_cast<int>(args[3].as_int()), t, seed,
                             params, params_len, steps, scratch_id, shared_id);
     if (rc != 0) {
       char *msg = js_gpu_last_error();
@@ -1653,7 +1657,7 @@ static void register_wasm_primitives(VM &vm) {
     }
     ObjHandle *sh = args[2].as_ptr<ObjHandle>();
     if (sh->released) vm.raise_contract("gpu-draw-buffer!: shader handle was released");
-    if (!args[3].is_int()) {
+    if (!vxs_is_int32(args[3])) {
       vm.raise_contract("gpu-draw-buffer!: expected an integer instance count, got " +
                         vm.format_value(args[3]));
     }
@@ -1676,7 +1680,7 @@ static void register_wasm_primitives(VM &vm) {
         ? std::string(args[6].as_ptr<ObjString>()->view())
         : std::string("gpu-canvas");
     int rc = js_gpu_draw_buffer(static_cast<int>(d->id), static_cast<int>(b->id),
-                                static_cast<int>(sh->id), canvas_id.c_str(), args[3].as_int(),
+                                static_cast<int>(sh->id), canvas_id.c_str(), static_cast<int>(args[3].as_int()),
                                 t, camv[0], camv[1], camv[2], camv[3]);
     if (rc != 0) {
       char *msg = js_gpu_last_error();
@@ -1731,11 +1735,11 @@ static void register_wasm_primitives(VM &vm) {
     }
     ObjHandle *sh = args[2].as_ptr<ObjHandle>();
     if (sh->released) vm.raise_contract("gpu-draw-geometry!: shader handle was released");
-    if (!args[3].is_int() || args[3].as_int() <= 0) {
+    if (!vxs_is_int32(args[3]) || args[3].as_int() <= 0) {
       vm.raise_contract("gpu-draw-geometry!: expected a positive vertex count, got " +
                         vm.format_value(args[3]));
     }
-    if (!args[4].is_int() || args[4].as_int() < 0) {
+    if (!vxs_is_int32(args[4]) || args[4].as_int() < 0) {
       vm.raise_contract("gpu-draw-geometry!: expected a non-negative instance count, got " +
                         vm.format_value(args[4]));
     }
@@ -1784,7 +1788,7 @@ static void register_wasm_primitives(VM &vm) {
     }
     int rc = js_gpu_draw_geometry(static_cast<int>(d->id), static_cast<int>(b->id),
                                   static_cast<int>(sh->id), canvas_id.c_str(),
-                                  args[3].as_int(), args[4].as_int(), t,
+                                  static_cast<int>(args[3].as_int()), static_cast<int>(args[4].as_int()), t,
                                   camv[0], camv[1], camv[2], camv[3], scratch_id,
                                   shapes_id);
     if (rc != 0) {
@@ -1813,11 +1817,11 @@ static void register_wasm_primitives(VM &vm) {
     if (b->released) vm.raise_contract("gpu-buffer-read: buffer handle was released");
     int want = 0;   // 0 means the whole buffer
     if (argc > 2) {
-      if (!args[2].is_int() || args[2].as_int() < 0) {
+      if (!vxs_is_int32(args[2]) || args[2].as_int() < 0) {
         vm.raise_contract("gpu-buffer-read: expected a non-negative byte length, got " +
                           vm.format_value(args[2]));
       }
-      want = args[2].as_int();
+      want = static_cast<int>(args[2].as_int());
     }
     Value fut = vm.heap.make_external_future();
     vm.push_temp_root(&fut);

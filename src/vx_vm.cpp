@@ -1510,6 +1510,78 @@ size_t VM::step_all_active_fibers(size_t instructions_per_fiber,
   return preempted_count;
 }
 
+// --- integer operands -----------------------------------------------
+// An operand of an integer operation: even?, quotient, gcd, the bitwise
+// family, ash. R7RS asks for an integer, exact or inexact, so a flonum has
+// to be whole. These used to truncate whatever they were given: (even? 2.5)
+// was #t and (quotient 7.5 2) was 3.
+struct IntOperand {
+  bool exact;
+  int64_t i;  // the value, when exact (a flonum's saturates; use d)
+  double d;   // the value as a double, exact or not
+};
+
+static bool integer_operand(VM &vm, Value v, const char *who, IntOperand &out) {
+  if (v.is_int()) {
+    out = {true, v.as_int(), static_cast<double>(v.as_int())};
+    return true;
+  }
+  if (v.is_double()) {
+    double d = v.as_double();
+    if (std::isfinite(d) && d == std::floor(d)) {
+      out = {false, v.as_int(), d};
+      return true;
+    }
+  }
+  vm.contract_violation(who, "expected an integer, got " + vm.format_value(v));
+  return false;
+}
+
+// The bitwise family and ash take a whole flonum as the integer it names,
+// as indices do for now, but only where an int64_t holds it exactly.
+static bool bitwise_operand(VM &vm, Value v, const char *who, int64_t &out) {
+  IntOperand x;
+  if (!integer_operand(vm, v, who, x)) return false;
+  if (!x.exact && std::fabs(x.d) >= 9223372036854775808.0) {
+    vm.contract_violation(who, "expected an integer below 2^63, got " + vm.format_value(v));
+    return false;
+  }
+  out = x.i;
+  return true;
+}
+
+static double gcd_double(double a, double b) {
+  a = std::fabs(a);
+  b = std::fabs(b);
+  while (b != 0.0) {
+    double t = std::fmod(a, b);
+    a = b;
+    b = t;
+  }
+  return a;
+}
+
+enum class IntDiv { Quotient, Remainder, Modulo };
+
+// quotient, remainder and modulo. Exact operands give an exact result; an
+// inexact one gives an inexact result, as R7RS says.
+static Value integer_division(VM &vm, Value *args, const char *who, IntDiv op) {
+  IntOperand a, b;
+  if (!integer_operand(vm, args[0], who, a) || !integer_operand(vm, args[1], who, b))
+    return Value::unspecified();
+  if (b.d == 0.0) return vm.contract_violation(who, "division by zero");
+  if (a.exact && b.exact) {
+    int64_t q = a.i / b.i, r = a.i % b.i;  // fixnums: neither can overflow
+    if (op == IntDiv::Quotient) return vxs_integer(q);  // -2^47 / -1 is not a fixnum
+    if (op == IntDiv::Modulo && r != 0 && ((r < 0) != (b.i < 0))) r += b.i;
+    return Value::from_int(r);
+  }
+  double r = std::fmod(a.d, b.d);  // exact, with the sign of a
+  if (op == IntDiv::Quotient) return Value::from_double(std::round((a.d - r) / b.d));
+  if (op == IntDiv::Modulo && r != 0.0 && ((r < 0.0) != (b.d < 0.0))) r += b.d;
+  return Value::from_double(r);
+}
+
 // --- unsigned 32-bit helpers ---------------------------------------
 // Coerce any number to a u32 bit pattern: a negative fixnum is read as
 // two's complement, a flonum is wrapped into [0, 2^32).
@@ -1521,14 +1593,10 @@ static inline uint32_t to_u32(Value v) {
   return static_cast<uint32_t>(m);
 }
 
-// Return a u32 EXACTLY: fixnum where it fits, flonum above 2^31. Every
-// u32 is exactly representable in a double, so nothing is lost and
-// composing these operations round-trips.
+// Return a u32 as an exact integer. Every u32 is a fixnum since fixnums
+// became 48-bit; before, those above 2^31 were flonums.
 static inline Value from_u32(uint32_t x) {
-  if (x <= static_cast<uint32_t>(INT32_MAX)) {
-    return Value::from_int(static_cast<int32_t>(x));
-  }
-  return Value::from_double(static_cast<double>(x));
+  return Value::from_int(x);
 }
 
 // Case-insensitive three-way compare, shared by the string-ci*? family.
@@ -1841,12 +1909,13 @@ void VM::init_primitives() {
     for (uint32_t i = 0; i < argc; ++i) {
       if (!args[i].is_number()) return vm.numeric_contract("+", args[i]);
       if (!args[i].is_int()) all_int = false;
-      if (all_int) isum += args[i].as_int();
+      // Checked, like *: an int64 sum of fixnums can wrap only past 2^16
+      // arguments, but wrapping is silent.
+      if (all_int && __builtin_add_overflow(isum, args[i].as_int(), &isum)) all_int = false;
       dsum += args[i].as_real();
     }
     if (all_int) {
-      if (isum >= INT32_MIN && isum <= INT32_MAX) return Value::from_int(static_cast<int32_t>(isum));
-      return Value::from_double(static_cast<double>(isum));
+      return vxs_integer(isum);
     }
     return Value::from_double(dsum);
   };
@@ -1858,9 +1927,7 @@ void VM::init_primitives() {
     }
     if (argc == 1) {
       if (args[0].is_int()) {
-        int64_t v = -static_cast<int64_t>(args[0].as_int());
-        if (v >= INT32_MIN && v <= INT32_MAX) return Value::from_int(static_cast<int32_t>(v));
-        return Value::from_double(static_cast<double>(v));
+        return vxs_integer(-args[0].as_int());
       }
       return Value::from_double(-args[0].as_real());
     }
@@ -1870,14 +1937,14 @@ void VM::init_primitives() {
     }
     if (all_int) {
       int64_t isum = args[0].as_int();
-      for (uint32_t i = 1; i < argc; ++i) isum -= args[i].as_int();
-      if (isum >= INT32_MIN && isum <= INT32_MAX) return Value::from_int(static_cast<int32_t>(isum));
-      return Value::from_double(static_cast<double>(isum));
-    } else {
-      double dsum = args[0].as_real();
-      for (uint32_t i = 1; i < argc; ++i) dsum -= args[i].as_real();
-      return Value::from_double(dsum);
+      bool wrapped = false;
+      for (uint32_t i = 1; i < argc && !wrapped; ++i)
+        wrapped = __builtin_sub_overflow(isum, args[i].as_int(), &isum);
+      if (!wrapped) return vxs_integer(isum);
     }
+    double dsum = args[0].as_real();
+    for (uint32_t i = 1; i < argc; ++i) dsum -= args[i].as_real();
+    return Value::from_double(dsum);
   };
   def_global("-", heap.make_subr("-", subr_sub, 1, UINT32_MAX));
 
@@ -1894,13 +1961,12 @@ void VM::init_primitives() {
       // there: (* 65536 65536 65536 65536) was an exact 0, and a wrapped
       // zero passes any range test. On overflow the double product, kept
       // all along, is the answer, as it is for any result past fixnum range.
-      if (all_int && __builtin_mul_overflow(iprod, static_cast<int64_t>(args[i].as_int()), &iprod))
+      if (all_int && __builtin_mul_overflow(iprod, args[i].as_int(), &iprod))
         all_int = false;
       dprod *= args[i].as_real();
     }
     if (all_int) {
-      if (iprod >= INT32_MIN && iprod <= INT32_MAX) return Value::from_int(static_cast<int32_t>(iprod));
-      return Value::from_double(static_cast<double>(iprod));
+      return vxs_integer(iprod);
     }
     return Value::from_double(dprod);
   };
@@ -2028,18 +2094,37 @@ void VM::init_primitives() {
   };
   def_global("round", heap.make_subr("round", subr_round, 1, 1));
 
+  // An exact integer from a whole flonum. It used to truncate, so
+  // (inexact->exact 2.5) was 2: a different number, without a word. A
+  // fraction is refused until exact rationals exist (step 5 of the numbers
+  // work), and so is a magnitude past 2^63 until bignums do (step 4);
+  // between 2^47 and 2^63 the result is, for now, the flonum again.
   auto subr_inexact_exact = [](VM &vm, uint32_t, Value *args) -> Value {
-    if (!args[0].is_number()) return vm.numeric_contract("inexact->exact", args[0]);
-    return Value::from_int(static_cast<int32_t>(args[0].as_real()));
+    if (args[0].is_int()) return args[0];
+    if (!args[0].is_number()) return vm.numeric_contract("exact", args[0]);
+    double d = args[0].as_double();
+    if (!std::isfinite(d))
+      return vm.contract_violation("exact", "expected a finite number, got " + vm.format_value(args[0]));
+    if (d != std::floor(d))
+      return vm.contract_violation("exact", vm.format_value(args[0]) +
+          " has no exact value: there are no exact rationals yet; round, floor or truncate it first");
+    if (std::fabs(d) >= 9223372036854775808.0)
+      return vm.contract_violation("exact", vm.format_value(args[0]) +
+          " is too large for an exact integer until bignums exist");
+    return vxs_integer(static_cast<int64_t>(d));
   };
   def_global("inexact->exact", heap.make_subr("inexact->exact", subr_inexact_exact, 1, 1));
-  def_global("exact->inexact", heap.make_subr("exact->inexact", [](VM &vm, uint32_t, Value *args) -> Value {
-    if (!args[0].is_number()) return vm.numeric_contract("exact->inexact", args[0]);
+  def_global("exact", heap.make_subr("exact", subr_inexact_exact, 1, 1));
+  auto subr_exact_inexact = [](VM &vm, uint32_t, Value *args) -> Value {
+    if (!args[0].is_number()) return vm.numeric_contract("inexact", args[0]);
     return Value::from_double(args[0].as_real());
-  }, 1, 1));
+  };
+  def_global("exact->inexact", heap.make_subr("exact->inexact", subr_exact_inexact, 1, 1));
+  def_global("inexact", heap.make_subr("inexact", subr_exact_inexact, 1, 1));
 
   auto subr_abs = [](VM &vm, uint32_t, Value *args) -> Value {
-    if (args[0].is_int()) return Value::from_int(std::abs(args[0].as_int()));
+    // vxs_integer: the magnitude of the most negative fixnum is not one.
+    if (args[0].is_int()) return vxs_integer(std::abs(args[0].as_int()));
     if (!args[0].is_number()) return vm.numeric_contract("abs", args[0]);
     return Value::from_double(std::abs(args[0].as_real()));
   };
@@ -2057,7 +2142,7 @@ void VM::init_primitives() {
     }
     if (!args[0].is_number()) return vm.numeric_contract("random", args[0]);
     if (args[0].is_int()) {
-      int32_t n = args[0].as_int();
+      int64_t n = args[0].as_int();
       return Value::from_int(n > 0 ? (std::rand() % n) : 0);
     }
     return Value::from_double((static_cast<double>(std::rand()) / static_cast<double>(RAND_MAX)) * args[0].as_real());
@@ -2099,31 +2184,37 @@ void VM::init_primitives() {
   };
   def_global("min", heap.make_subr("min", subr_min, 1, UINT32_MAX));
 
+  // gcd and lcm: exact for exact operands, inexact if any operand is.
   auto subr_gcd = [](VM &vm, uint32_t argc, Value *args) -> Value {
-    if (argc == 0) return Value::from_int(0);
+    int64_t g = 0;
+    double gd = 0.0;
+    bool exact = true;
     for (uint32_t i = 0; i < argc; ++i) {
-      if (!args[i].is_number()) return vm.numeric_contract("gcd", args[i]);
+      IntOperand x;
+      if (!integer_operand(vm, args[i], "gcd", x)) return Value::unspecified();
+      exact = exact && x.exact;
+      if (exact) g = std::gcd(g, x.i);
+      gd = gcd_double(gd, x.d);
     }
-    int64_t g = std::abs(args[0].is_int() ? args[0].as_int() : static_cast<int64_t>(args[0].as_real()));
-    for (uint32_t i = 1; i < argc; ++i) {
-      int64_t b = std::abs(args[i].is_int() ? args[i].as_int() : static_cast<int64_t>(args[i].as_real()));
-      g = std::gcd(g, b);
-    }
-    return Value::from_int(static_cast<int32_t>(g));
+    return exact ? vxs_integer(g) : Value::from_double(gd);  // gcd(-2^47) is 2^47
   };
   def_global("gcd", heap.make_subr("gcd", subr_gcd, 0, UINT32_MAX));
 
   auto subr_lcm = [](VM &vm, uint32_t argc, Value *args) -> Value {
-    if (argc == 0) return Value::from_int(1);
+    int64_t l = 1;
+    double ld = 1.0;
+    bool exact = true, wrapped = false;
     for (uint32_t i = 0; i < argc; ++i) {
-      if (!args[i].is_number()) return vm.numeric_contract("lcm", args[i]);
+      IntOperand x;
+      if (!integer_operand(vm, args[i], "lcm", x)) return Value::unspecified();
+      exact = exact && x.exact;
+      if (exact && !wrapped) {
+        if (l == 0 || x.i == 0) l = 0;
+        else wrapped = __builtin_mul_overflow(l / std::gcd(l, x.i), std::abs(x.i), &l);
+      }
+      ld = (ld == 0.0 || x.d == 0.0) ? 0.0 : std::fabs(ld / gcd_double(ld, x.d) * x.d);
     }
-    int64_t l = std::abs(args[0].is_int() ? args[0].as_int() : static_cast<int64_t>(args[0].as_real()));
-    for (uint32_t i = 1; i < argc; ++i) {
-      int64_t b = std::abs(args[i].is_int() ? args[i].as_int() : static_cast<int64_t>(args[i].as_real()));
-      l = std::lcm(l, b);
-    }
-    return Value::from_int(static_cast<int32_t>(l));
+    return exact && !wrapped ? vxs_integer(l) : Value::from_double(ld);
   };
   def_global("lcm", heap.make_subr("lcm", subr_lcm, 0, UINT32_MAX));
 
@@ -2139,7 +2230,24 @@ void VM::init_primitives() {
     if (argc == 1) return Value::from_double(std::atan(args[0].as_real()));
     return Value::from_double(std::atan2(args[0].as_real(), args[1].as_real()));
   }, 1, 2));
-  def_global("expt", heap.make_subr("expt", [](VM &vm, uint32_t, Value *args) -> Value { if (!args[0].is_number()) return vm.numeric_contract("expt", args[0]); if (!args[1].is_number()) return vm.numeric_contract("expt", args[1]); return Value::from_double(std::pow(args[0].as_real(), args[1].as_real())); }, 2, 2));
+  // R7RS: an exact base to an exact non-negative integer power is exact.
+  // It used to be a flonum always, so (expt 2 10) was 1024.0. Past the
+  // fixnum range it is, for now, the flonum; step 4 makes it a bignum.
+  def_global("expt", heap.make_subr("expt", [](VM &vm, uint32_t, Value *args) -> Value {
+    if (!args[0].is_number()) return vm.numeric_contract("expt", args[0]);
+    if (!args[1].is_number()) return vm.numeric_contract("expt", args[1]);
+    if (args[0].is_int() && args[1].is_int() && args[1].as_int() >= 0) {
+      int64_t base = args[0].as_int(), e = args[1].as_int(), acc = 1;
+      bool wrapped = false;
+      while (e > 0 && !wrapped) {
+        if (e & 1) wrapped = __builtin_mul_overflow(acc, base, &acc);
+        e >>= 1;
+        if (e > 0 && !wrapped) wrapped = __builtin_mul_overflow(base, base, &base);
+      }
+      if (!wrapped) return vxs_integer(acc);
+    }
+    return Value::from_double(std::pow(args[0].as_real(), args[1].as_real()));
+  }, 2, 2));
   def_global("log", heap.make_subr("log", [](VM &vm, uint32_t, Value *args) -> Value { if (!args[0].is_number()) return vm.numeric_contract("log", args[0]); return Value::from_double(std::log(args[0].as_real())); }, 1, 1));
   // log(1+x) and exp(x)-1 without the cancellation near zero: (log1p (- p)) is log(1-p) for a tiny p.
   def_global("log1p", heap.make_subr("log1p", [](VM &vm, uint32_t, Value *args) -> Value { if (!args[0].is_number()) return vm.numeric_contract("log1p", args[0]); return Value::from_double(std::log1p(args[0].as_real())); }, 1, 1));
@@ -2301,7 +2409,7 @@ void VM::init_primitives() {
   def_global("list", heap.make_subr("list", subr_list, 0, UINT32_MAX));
 
   auto subr_length = [](VM &, uint32_t, Value *args) -> Value {
-    int32_t len = 0;
+    int64_t len = 0;
     Value cur = args[0];
     while (Heap::is_cons(cur)) {
       ++len;
@@ -2661,9 +2769,10 @@ void VM::init_primitives() {
   def_global("square", heap.make_subr("square", [](VM &vm, uint32_t, Value *args) -> Value {
     if (args[0].is_int()) {
       int64_t v = args[0].as_int();
-      int64_t sq = v * v;
-      if (sq >= INT32_MIN && sq <= INT32_MAX) return Value::from_int(static_cast<int32_t>(sq));
-      return Value::from_double(static_cast<double>(sq));
+      int64_t sq;
+      // A 48-bit fixnum squared can pass 2^63.
+      if (!__builtin_mul_overflow(v, v, &sq)) return vxs_integer(sq);
+      return Value::from_double(static_cast<double>(v) * static_cast<double>(v));
     }
     if (!args[0].is_number()) return vm.numeric_contract("square", args[0]);
     double d = args[0].as_real();
@@ -2958,7 +3067,7 @@ void VM::init_primitives() {
   // Untyped storage plus typed views. See the ObjBytes/ObjView comments for
   // why the element type lives on the view rather than the buffer.
   def_global("make-bytes", heap.make_subr("make-bytes", [](VM &vm, uint32_t, Value *args) -> Value {
-    if (!args[0].is_int() || args[0].as_int() < 0) {
+    if (!args[0].is_int() || args[0].as_int() < 0 || args[0].as_int() > UINT32_MAX) {
       vm.raise_contract("make-bytes: expected a non-negative length, got " +
                         vm.format_value(args[0]));
     }
@@ -3640,9 +3749,9 @@ void VM::init_primitives() {
       // to be handed straight to view-ref, which refuses a float. Returning
       // 2848.0 where 2848 was meant is a contract error one call later,
       // pointing at the innocent reader rather than at this line.
-      if (u < acc) return Value::from_int(static_cast<int32_t>(start + i));
+      if (u < acc) return Value::from_int(static_cast<int64_t>(start + i));
     }
-    return Value::from_int(static_cast<int32_t>(start + last));
+    return Value::from_int(static_cast<int64_t>(start + last));
   }, 4, 4));
 
   // (eval-budget-ms)     -> the wall-clock budget for one evaluation, in ms
@@ -3977,14 +4086,7 @@ void VM::init_primitives() {
     switch (v->elem) {
       case ElemType::U8:  return Value::from_int(*p);
       case ElemType::I32: { int32_t x;  std::memcpy(&x, p, 4); return Value::from_int(x); }
-      // A u32 above INT32_MAX has no fixnum to land in (fixnums are 32-bit
-      // and signed), so it promotes to a flonum — the same rule the reader
-      // and arithmetic use, rather than wrapping negative.
-      case ElemType::U32: {
-        uint32_t x; std::memcpy(&x, p, 4);
-        if (x > static_cast<uint32_t>(INT32_MAX)) return Value::from_double(x);
-        return Value::from_int(static_cast<int32_t>(x));
-      }
+      case ElemType::U32: { uint32_t x; std::memcpy(&x, p, 4); return Value::from_int(x); }
       case ElemType::F32: { float x;    std::memcpy(&x, p, 4); return Value::from_double(x); }
       case ElemType::F64: { double x;   std::memcpy(&x, p, 8); return Value::from_double(x); }
     }
@@ -4209,11 +4311,11 @@ void VM::init_primitives() {
   auto subr_logand = [](VM &vm, uint32_t argc, Value *args) -> Value {
     int64_t res = -1;
     for (uint32_t i = 0; i < argc; ++i) {
-      if (!args[i].is_number()) return vm.numeric_contract("bitwise-and", args[i]);
-      int64_t v = args[i].is_int() ? args[i].as_int() : static_cast<int64_t>(args[i].as_real());
+      int64_t v;
+      if (!bitwise_operand(vm, args[i], "bitwise-and", v)) return Value::unspecified();
       res &= v;
     }
-    return Value::from_int(static_cast<int32_t>(res));
+    return vxs_integer(res);
   };
   def_global("logand", heap.make_subr("logand", subr_logand, 0, UINT32_MAX));
   def_global("bitwise-and", heap.make_subr("bitwise-and", subr_logand, 0, UINT32_MAX));
@@ -4221,11 +4323,11 @@ void VM::init_primitives() {
   auto subr_logior = [](VM &vm, uint32_t argc, Value *args) -> Value {
     int64_t res = 0;
     for (uint32_t i = 0; i < argc; ++i) {
-      if (!args[i].is_number()) return vm.numeric_contract("bitwise-ior", args[i]);
-      int64_t v = args[i].is_int() ? args[i].as_int() : static_cast<int64_t>(args[i].as_real());
+      int64_t v;
+      if (!bitwise_operand(vm, args[i], "bitwise-ior", v)) return Value::unspecified();
       res |= v;
     }
-    return Value::from_int(static_cast<int32_t>(res));
+    return vxs_integer(res);
   };
   def_global("logior", heap.make_subr("logior", subr_logior, 0, UINT32_MAX));
   def_global("bitwise-ior", heap.make_subr("bitwise-ior", subr_logior, 0, UINT32_MAX));
@@ -4233,19 +4335,19 @@ void VM::init_primitives() {
   auto subr_logxor = [](VM &vm, uint32_t argc, Value *args) -> Value {
     int64_t res = 0;
     for (uint32_t i = 0; i < argc; ++i) {
-      if (!args[i].is_number()) return vm.numeric_contract("bitwise-xor", args[i]);
-      int64_t v = args[i].is_int() ? args[i].as_int() : static_cast<int64_t>(args[i].as_real());
+      int64_t v;
+      if (!bitwise_operand(vm, args[i], "bitwise-xor", v)) return Value::unspecified();
       res ^= v;
     }
-    return Value::from_int(static_cast<int32_t>(res));
+    return vxs_integer(res);
   };
   def_global("logxor", heap.make_subr("logxor", subr_logxor, 0, UINT32_MAX));
   def_global("bitwise-xor", heap.make_subr("bitwise-xor", subr_logxor, 0, UINT32_MAX));
 
   auto subr_lognot = [](VM &vm, uint32_t, Value *args) -> Value {
-    if (!args[0].is_number()) return vm.numeric_contract("bitwise-not", args[0]);
-    int64_t v = args[0].is_int() ? args[0].as_int() : static_cast<int64_t>(args[0].as_real());
-    return Value::from_int(static_cast<int32_t>(~v));
+    int64_t v;
+    if (!bitwise_operand(vm, args[0], "bitwise-not", v)) return Value::unspecified();
+    return vxs_integer(~v);
   };
   def_global("lognot", heap.make_subr("lognot", subr_lognot, 1, 1));
   def_global("bitwise-not", heap.make_subr("bitwise-not", subr_lognot, 1, 1));
@@ -4254,19 +4356,18 @@ void VM::init_primitives() {
   def_global("bitwise-or", heap.make_subr("bitwise-or", subr_logior, 0, UINT32_MAX));
 
   // --- unsigned 32-bit arithmetic ------------------------------------
-  // The bitwise-* family above works on vxs fixnums, which are SIGNED
-  // 32-bit — so (bitwise-xor 2147483648 1) comes back as -2147483647 and
-  // (arithmetic-shift 1 31) wraps negative. That is defensible for
+  // The bitwise-* family above is two's complement on integers of any
+  // width (SRFI 151), so it does not wrap at 32 bits. Until fixnums were
+  // 48-bit it did: (bitwise-xor 2147483648 1) came back as -2147483647 and
+  // (arithmetic-shift 1 31) wrapped negative. That is defensible for
   // two's-complement integers and useless for anything that must match a
   // published bit-exact specification: a counter-based RNG, a hash, a
   // checksum.
   //
   // These take any number (negative fixnums are read as two's
-  // complement, flonums are wrapped into range) and return an EXACT
-  // unsigned result — a fixnum below 2^31, a flonum above it, since
-  // every u32 is exactly representable in a double's 53-bit mantissa.
-  // Composing them therefore round-trips, which the signed family does
-  // not.
+  // complement, flonums are wrapped into range) and return an exact
+  // unsigned result, so composing them round-trips. Step 6 of the
+  // numbers work makes u32 a type of its own.
   def_global("u32", heap.make_subr("u32", [](VM &vm, uint32_t, Value *args) -> Value {
     if (!args[0].is_number()) return vm.numeric_contract("u32", args[0]);
     return from_u32(to_u32(args[0]));
@@ -4349,13 +4450,24 @@ void VM::init_primitives() {
     return from_u32(n == 0 ? x : ((x << n) | (x >> (32 - n))));
   }, 2, 2));
 
+  // (arithmetic-shift n count): n * 2^count, rounded toward negative
+  // infinity. It used to truncate to 32 bits, so (ash 1 40) was 0, and it
+  // shifted by the raw count, which is undefined behaviour from 64 on.
+  // Past the fixnum range the result is, for now, a flonum, as + gives;
+  // step 4 makes it a bignum.
   auto subr_ash = [](VM &vm, uint32_t, Value *args) -> Value {
-    if (!args[0].is_number()) return vm.numeric_contract("arithmetic-shift", args[0]);
-    if (!args[1].is_number()) return vm.numeric_contract("arithmetic-shift", args[1]);
-    int64_t n = args[0].is_int() ? args[0].as_int() : static_cast<int64_t>(args[0].as_real());
-    int32_t count = args[1].is_int() ? args[1].as_int() : static_cast<int32_t>(args[1].as_real());
-    int64_t res = count >= 0 ? (n << count) : (n >> (-count));
-    return Value::from_int(static_cast<int32_t>(res));
+    int64_t n, count;
+    if (!bitwise_operand(vm, args[0], "arithmetic-shift", n) ||
+        !bitwise_operand(vm, args[1], "arithmetic-shift", count))
+      return Value::unspecified();
+    if (n == 0) return Value::from_int(0);
+    if (count <= 0) {
+      if (count <= -63) return Value::from_int(n < 0 ? -1 : 0);
+      return vxs_integer(n >> -count);  // C++20: arithmetic, so floor
+    }
+    if (count < 63 && ((n << count) >> count) == n) return vxs_integer(n << count);
+    return Value::from_double(std::ldexp(static_cast<double>(n),
+                                         static_cast<int>(std::min<int64_t>(count, 4096))));
   };
   def_global("ash", heap.make_subr("ash", subr_ash, 2, 2));
   def_global("arithmetic-shift", heap.make_subr("arithmetic-shift", subr_ash, 2, 2));
@@ -4374,7 +4486,7 @@ void VM::init_primitives() {
 
   // Concurrency
   auto subr_active_count = [](VM &vm, uint32_t, Value *) -> Value {
-    return Value::from_int(static_cast<int32_t>(vm.active_fibers.size()));
+    return Value::from_int(static_cast<int64_t>(vm.active_fibers.size()));
   };
   def_global("active-fibers-count", heap.make_subr("active-fibers-count", subr_active_count, 0, 0));
 
@@ -4397,7 +4509,7 @@ void VM::init_primitives() {
     for (size_t round = 0; !vm.active_fibers.empty() && round < max_rounds; ++round) {
       vm.step_all_active_fibers();
     }
-    return Value::from_int(static_cast<int32_t>(vm.active_fibers.size()));
+    return Value::from_int(static_cast<int64_t>(vm.active_fibers.size()));
   };
   def_global("run-fibers", heap.make_subr("run-fibers", subr_run_fibers, 0, 1));
 
@@ -4422,7 +4534,7 @@ void VM::init_primitives() {
     // became a request for 4294967295 elements, which does not fail — it
     // hangs, allocating until the process dies. make-bytes already checked
     // this; make-vector did not.
-    if (!args[0].is_int() || args[0].as_int() < 0) {
+    if (!args[0].is_int() || args[0].as_int() < 0 || args[0].as_int() > UINT32_MAX) {
       vm.raise_contract("make-vector: expected a non-negative length, got " +
                         vm.format_value(args[0]));
     }
@@ -4479,7 +4591,7 @@ void VM::init_primitives() {
 
   def_global("vector-length", heap.make_subr("vector-length", [](VM &, uint32_t, Value *args) -> Value {
     if (!Heap::is_vector(args[0])) return Value::from_int(0);
-    return Value::from_int(static_cast<int32_t>(args[0].as_ptr<ObjVector>()->size));
+    return Value::from_int(static_cast<int64_t>(args[0].as_ptr<ObjVector>()->size));
   }, 1, 1));
 
   def_global("list->vector", heap.make_subr("list->vector", [](VM &vm, uint32_t, Value *args) -> Value {
@@ -4649,7 +4761,7 @@ void VM::init_primitives() {
 
   def_global("map-count", heap.make_subr("map-count", [](VM &, uint32_t, Value *args) -> Value {
     if (!Heap::is_map(args[0])) return Value::from_int(0);
-    return Value::from_int(static_cast<int32_t>(args[0].as_ptr<ObjMap>()->entries.size()));
+    return Value::from_int(static_cast<int64_t>(args[0].as_ptr<ObjMap>()->entries.size()));
   }, 1, 1));
 
 
@@ -4666,14 +4778,14 @@ void VM::init_primitives() {
     if (Heap::is_vector(coll)) {
       ObjVector *ov = coll.as_ptr<ObjVector>();
       if (key.is_int()) {
-        int32_t ix = key.as_int();
-        if (ix >= 0 && static_cast<uint32_t>(ix) < ov->size) return ov->get(static_cast<uint32_t>(ix));
+        int64_t ix = key.as_int();
+        if (ix >= 0 && ix < static_cast<int64_t>(ov->size)) return ov->get(static_cast<uint32_t>(ix));
       }
       return def_val;
     }
     if (Heap::is_cons(coll)) {
       if (key.is_int()) {
-        int32_t ix = key.as_int();
+        int64_t ix = key.as_int();
         Value cur = coll;
         while (ix > 0 && Heap::is_cons(cur)) {
           cur = Heap::cdr(cur);
@@ -4807,45 +4919,27 @@ void VM::init_primitives() {
   }, 1, 1));
 
   def_global("even?", heap.make_subr("even?", [](VM &vm, uint32_t, Value *args) -> Value {
-    if (!args[0].is_number()) return vm.numeric_contract("even?", args[0]);
-    return Value::from_bool(args[0].as_int() % 2 == 0);
+    IntOperand n;
+    if (!integer_operand(vm, args[0], "even?", n)) return Value::unspecified();
+    return Value::from_bool(n.exact ? n.i % 2 == 0 : std::fmod(n.d, 2.0) == 0.0);
   }, 1, 1));
 
   def_global("odd?", heap.make_subr("odd?", [](VM &vm, uint32_t, Value *args) -> Value {
-    if (!args[0].is_number()) return vm.numeric_contract("odd?", args[0]);
-    return Value::from_bool(args[0].as_int() % 2 != 0);
+    IntOperand n;
+    if (!integer_operand(vm, args[0], "odd?", n)) return Value::unspecified();
+    return Value::from_bool(n.exact ? n.i % 2 != 0 : std::fmod(n.d, 2.0) != 0.0);
   }, 1, 1));
 
   def_global("quotient", heap.make_subr("quotient", [](VM &vm, uint32_t, Value *args) -> Value {
-    if (!args[0].is_number()) return vm.numeric_contract("quotient", args[0]);
-    if (!args[1].is_number()) return vm.numeric_contract("quotient", args[1]);
-    int64_t a = args[0].is_int() ? args[0].as_int() : static_cast<int64_t>(args[0].as_real());
-    int64_t b = args[1].is_int() ? args[1].as_int() : static_cast<int64_t>(args[1].as_real());
-    if (b == 0) return vm.contract_violation("quotient", "division by zero");
-    int64_t q = a / b;
-    if (q >= INT32_MIN && q <= INT32_MAX) return Value::from_int(static_cast<int32_t>(q));
-    return Value::from_double(static_cast<double>(q));
+    return integer_division(vm, args, "quotient", IntDiv::Quotient);
   }, 2, 2));
 
   def_global("remainder", heap.make_subr("remainder", [](VM &vm, uint32_t, Value *args) -> Value {
-    if (!args[0].is_number()) return vm.numeric_contract("remainder", args[0]);
-    if (!args[1].is_number()) return vm.numeric_contract("remainder", args[1]);
-    int64_t a = args[0].is_int() ? args[0].as_int() : static_cast<int64_t>(args[0].as_real());
-    int64_t b = args[1].is_int() ? args[1].as_int() : static_cast<int64_t>(args[1].as_real());
-    if (b == 0) return vm.contract_violation("remainder", "division by zero");
-    int64_t r = a % b;
-    return Value::from_int(static_cast<int32_t>(r));
+    return integer_division(vm, args, "remainder", IntDiv::Remainder);
   }, 2, 2));
 
   def_global("modulo", heap.make_subr("modulo", [](VM &vm, uint32_t, Value *args) -> Value {
-    if (!args[0].is_number()) return vm.numeric_contract("modulo", args[0]);
-    if (!args[1].is_number()) return vm.numeric_contract("modulo", args[1]);
-    int64_t a = args[0].is_int() ? args[0].as_int() : static_cast<int64_t>(args[0].as_real());
-    int64_t b = args[1].is_int() ? args[1].as_int() : static_cast<int64_t>(args[1].as_real());
-    if (b == 0) return vm.contract_violation("modulo", "division by zero");
-    int64_t r = a % b;
-    if ((r > 0 && b < 0) || (r < 0 && b > 0)) r += b;
-    return Value::from_int(static_cast<int32_t>(r));
+    return integer_division(vm, args, "modulo", IntDiv::Modulo);
   }, 2, 2));
 
   def_global("truncate", heap.make_subr("truncate", [](VM &vm, uint32_t, Value *args) -> Value {
@@ -5022,11 +5116,11 @@ void VM::init_primitives() {
       radix = static_cast<int>(r);
     }
     if (radix != 10) {
-      // Both exact fixnums and INTEGRAL flonums format here. Every u32
-      // value above 2^31 is a flonum in this system, and this path used
-      // to accept only fixnums — so (number->string x 16) on one of them
-      // fell through and silently returned DECIMAL text, ignoring the
-      // radix it was handed. Formatting it is the useful answer; note
+      // Both exact fixnums and INTEGRAL flonums format here. This path
+      // used to accept only fixnums, so (number->string x 16) on an
+      // integral flonum (every u32 above 2^31 was one, while fixnums were
+      // 32-bit) fell through and silently returned DECIMAL text, ignoring
+      // the radix it was handed. Formatting it is the useful answer; note
       // that R7RS leaves inexact + non-decimal radix undefined, and
       // exactness does not round-trip through it below 2^31.
       bool integral = false;
@@ -5091,37 +5185,31 @@ void VM::init_primitives() {
     int radix = 10;
     if (argc > 1) {
       if (!args[1].is_int()) return Value::boolean_false();
-      radix = args[1].as_int();
-      if (radix < 2 || radix > 36) return Value::boolean_false();
+      if (args[1].as_int() < 2 || args[1].as_int() > 36) return Value::boolean_false();
+      radix = static_cast<int>(args[1].as_int());
     }
 
     if (radix != 10) {
-      // Magnitudes past our 32-bit exact integers promote to flonum here,
-      // exactly as the radix-10 path and the READER already do. This used
-      // to return #f on the theory that R4RS only requires exact parsing
-      // outside radix 10 — true, but it made (string->number "ffffffff" 16)
-      // fail while the equivalent decimal succeeded, and every u32 value
-      // above 2^31 is precisely such a magnitude. The u32 layer represents
-      // those as flonums throughout; refusing to read them back was the
-      // one place that disagreed.
+      // Magnitudes past the fixnum range promote to flonum here, exactly
+      // as the radix-10 path and the READER do. This used to return #f on
+      // the theory that R4RS only requires exact parsing outside radix 10
+      // — true, but it made (string->number "ffffffff" 16) fail while the
+      // equivalent decimal succeeded.
       char *end = nullptr;
       errno = 0;
       long long iv = std::strtoll(sv.data(), &end, radix);
       if (end != sv.data() + sv.size() || errno == ERANGE) {
         return Value::boolean_false();
       }
-      if (iv >= INT32_MIN && iv <= INT32_MAX) {
-        return Value::from_int(static_cast<int32_t>(iv));
-      }
-      return Value::from_double(static_cast<double>(iv));
+      return vxs_integer(iv);
     }
 
     char *end = nullptr;
     errno = 0;
     long long iv = std::strtoll(sv.data(), &end, 10);
     bool int_ok = end == sv.data() + sv.size() && errno != ERANGE &&
-                  iv >= INT32_MIN && iv <= INT32_MAX;
-    if (int_ok) return Value::from_int(static_cast<int32_t>(iv));
+                  Value::fits_fixnum(iv);
+    if (int_ok) return Value::from_int(iv);
     end = nullptr;
     double dv = std::strtod(sv.data(), &end);
     if (end == sv.data() + sv.size()) return Value::from_double(dv);
@@ -5130,7 +5218,7 @@ void VM::init_primitives() {
 
   def_global("string-length", heap.make_subr("string-length", [](VM &, uint32_t, Value *args) -> Value {
     if (!Heap::is_string(args[0])) return Value::from_int(0);
-    return Value::from_int(static_cast<int32_t>(args[0].as_ptr<ObjString>()->view().size()));
+    return Value::from_int(static_cast<int64_t>(args[0].as_ptr<ObjString>()->view().size()));
   }, 1, 1));
 
   // string-ref and string-set! used to answer #\nul (or do nothing) for a
@@ -5750,7 +5838,7 @@ void VM::init_primitives() {
     int code = 0;
     if (argc > 0) {
       if (args[0].is_false()) code = 1;
-      else if (args[0].is_int()) code = args[0].as_int();
+      else if (args[0].is_int()) code = static_cast<int>(args[0].as_int());
       else if (args[0] != Value::boolean_true()) {
         vxs_fail(vm, "exit: expected #t, #f or an exact integer, got " + vm.format_value(args[0]));
         return Value::unspecified();

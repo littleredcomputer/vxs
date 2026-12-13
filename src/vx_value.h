@@ -16,9 +16,9 @@ namespace vxs {
 //
 // Double:   Any 64-bit IEEE-754 float where (bits & QNAN_MASK) != QNAN_MASK
 //
-// Tags (Upper 16 bits = 0xFFF8..0xFFFF) — this range exactly saturates the 3
-// tag bits available above the quiet-NaN boundary, so there is no room for a
-// 9th top-level tag. Infrequently-tested scalars (CHAR, UNSPECIFIED, EOF)
+// Tags (Upper 16 bits = 0xFFF8..0xFFFF) — the 3 tag bits available above the
+// quiet-NaN boundary, so there is no room for a 9th top-level tag. 0xFFFC is
+// the one still unassigned. Infrequently-tested scalars (CHAR, UNSPECIFIED, EOF)
 // share TAG_SMALL and are disambiguated by a sub-tag in bits 32-39, leaving
 // NIL/FALSE/TRUE as single-comparison top-level tags for the fast path.
 //
@@ -27,7 +27,7 @@ namespace vxs {
 // 0xFFFA: TRUE         (#t)
 // 0xFFFB: SMALL        (sub-tag in bits 32-39: CHAR/UNSPECIFIED/EOF; payload in bits 0-31)
 // 0xFFFD: SYMBOL       (lower 32 bits = uint32_t symbol ID)
-// 0xFFFE: INTEGER      (lower 32 bits = int32_t signed integer)
+// 0xFFFE: FIXNUM       (lower 48 bits = a signed integer, two's complement)
 // 0xFFFF: POINTER      (lower 48 bits = heap Cell* address)
 //=============================================================================
 
@@ -38,7 +38,16 @@ struct Value {
   static constexpr uint64_t QNAN_MASK = 0xFFF8000000000000ULL;
   static constexpr uint64_t TAG_MASK = 0xFFFF000000000000ULL;
   static constexpr uint64_t PTR_MASK = 0x0000FFFFFFFFFFFFULL;
-  static constexpr uint64_t INT_MASK = 0x00000000FFFFFFFFULL;
+  static constexpr uint64_t INT_MASK = 0x00000000FFFFFFFFULL; // symbol ids
+  static constexpr uint64_t FIXNUM_MASK = 0x0000FFFFFFFFFFFFULL;
+
+  // A fixnum holds any integer in [-2^47, 2^47). The invariant every
+  // constructor of an exact integer keeps: an integer that fits here IS a
+  // fixnum, never a flonum and (from step 4) never a bignum, so eqv? and
+  // hashing can compare fixnums by their bits.
+  static constexpr int64_t FIXNUM_MAX = (int64_t{1} << 47) - 1;
+  static constexpr int64_t FIXNUM_MIN = -(int64_t{1} << 47);
+  static constexpr bool fits_fixnum(int64_t i) { return i >= FIXNUM_MIN && i <= FIXNUM_MAX; }
 
   static constexpr uint64_t TAG_NIL = 0xFFF8000000000000ULL;
   static constexpr uint64_t TAG_FALSE = 0xFFF9000000000000ULL;
@@ -92,8 +101,11 @@ struct Value {
   }
 
   // Integer
-  static constexpr inline Value from_int(int32_t i) {
-    return Value(TAG_INT | static_cast<uint64_t>(static_cast<uint32_t>(i)));
+  // Integer. The caller guarantees the range; an integer that may not fit
+  // goes through vxs_integer() (vx_vm.h), which falls back past it.
+  static constexpr inline Value from_int(int64_t i) {
+    assert(fits_fixnum(i) && "from_int() past the fixnum range");
+    return Value(TAG_INT | (static_cast<uint64_t>(i) & FIXNUM_MASK));
   }
 
   // Pointer
@@ -180,11 +192,23 @@ struct Value {
   // answers. A primitive reading an argument should use vxs_real_arg,
   // vxs_index_arg or vxs_count_arg (vx_vm.cpp), which report a contract
   // violation instead of reaching this assert.
-  inline int32_t as_int() const {
+  //
+  // as_int() of a flonum truncates toward zero, saturating at the int64
+  // range and giving 0 for a NaN, because a plain cast of those is
+  // undefined behaviour. A primitive that must refuse a non-integral or
+  // out-of-range flonum checks before it gets here.
+  inline int64_t as_int() const {
     if (is_int())
-      return static_cast<int32_t>(raw & INT_MASK);
-    if (is_double())
-      return static_cast<int32_t>(as_double());
+      // Shift the 48-bit payload up to the top and back down, which
+      // sign-extends it.
+      return static_cast<int64_t>(raw << 16) >> 16;
+    if (is_double()) {
+      double d = as_double();
+      if (std::isnan(d)) return 0;
+      if (d >= 9223372036854775807.0) return INT64_MAX;
+      if (d <= -9223372036854775808.0) return INT64_MIN;
+      return static_cast<int64_t>(d);
+    }
     assert(false && "as_int() on a non-number");
     return 0;
   }

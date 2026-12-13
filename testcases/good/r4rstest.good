@@ -555,8 +555,8 @@ SECTION(6 5 5)
 (#<primitive:round> 0.8)  ==> 1.0
 (#<primitive:round> 3.5)  ==> 4.0
 (#<primitive:round> 4.5)  ==> 4.0
-(#<primitive:expt> 0 0)  ==> 1.0
-(#<primitive:expt> 0 1)  ==> 0.0
+(#<primitive:expt> 0 0)  ==> 1
+(#<primitive:expt> 0 1)  ==> 0
 (#<procedure> "tmp3" #<procedure>)  ==> #t
 (#<primitive:read> #<input-port>)  ==> (define foo (quote (0.25 -3.25)))
 (#<primitive:eof-object?> #<eof>)  ==> #t

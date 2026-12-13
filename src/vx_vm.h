@@ -788,10 +788,14 @@ struct VM {
     if (Heap::is_map(callee)) {
       return callee.as_ptr<ObjMap>()->get(args[0], def_val);
     }
+    // The index rule is vector-ref's (vxs_index_arg): a whole number, which
+    // for now includes a whole flonum. It used to take a fixnum only, so
+    // ([10 20 30] 1.0) gave the default where (vector-ref v 1.0) gave 20.
     ObjVector *v = callee.as_ptr<ObjVector>();
-    if (args[0].is_int()) {
-      int32_t ix = args[0].as_int();
-      if (ix >= 0 && static_cast<uint32_t>(ix) < v->size) return v->get(static_cast<uint32_t>(ix));
+    if (args[0].is_number()) {
+      double ix = args[0].as_real();
+      if (ix >= 0 && ix < static_cast<double>(v->size) && ix == std::floor(ix))
+        return v->get(static_cast<uint32_t>(ix));
     }
     return def_val;
   }
@@ -1186,6 +1190,21 @@ private:
 // view-set! does.
 inline double vxs_as_num(Value v) {
   return v.is_int() ? static_cast<double>(v.as_int()) : v.as_real();
+}
+
+// An exact integer from an int64_t: a fixnum where it fits. Past the
+// fixnum range it is, for now, a flonum, as it was past 32 bits before;
+// step 4 of the numbers work makes it a bignum. Every primitive that
+// computes an integer it has not range-checked returns through here.
+inline Value vxs_integer(int64_t i) {
+  return Value::fits_fixnum(i) ? Value::from_int(i) : Value::from_double(static_cast<double>(i));
+}
+
+// A fixnum that a C int holds. Arguments handed on as an int (to the
+// WebGPU bridge, say) were safe when fixnums were 32-bit; a wider fixnum
+// would be truncated without a word.
+inline bool vxs_is_int32(Value v) {
+  return v.is_int() && v.as_int() >= INT32_MIN && v.as_int() <= INT32_MAX;
 }
 
 // A contract violation reported the way car reports one — fiber error

@@ -2514,6 +2514,37 @@ moved.
 
 ---
 
+#### ✅ Fixnums are 48-bit, and integer operations refuse fractions — **done**
+
+A fixnum used to be a signed 32-bit integer, and anything wider became a
+flonum: `(* 65536 65536)` was `4294967296.0`, and every u32 above 2^31 was
+inexact. A fixnum now holds any integer in [-2^47, 2^47), the whole
+payload of a NaN-boxed value. The invariant every constructor keeps: an
+integer that fits is a fixnum. Past 2^47 the result is still a flonum for
+now; bignums come next, and then no integer is ever a flonum.
+
+Found on the way, each a wrong answer given without a word:
+
+- `(ash 1 40)` was `0`: the shift truncated to 32 bits, and a count of 64
+  or more was undefined behaviour in C++.
+- `(even? 2.5)` was `#t` and `(quotient 7.5 2)` was `3`: the integer
+  operations truncated their operands. They now take an integer, exact or
+  inexact, and refuse anything else; an inexact operand gives an inexact
+  result, as R7RS says: `(quotient 7.0 2)` is `3.0`.
+- `(inexact->exact 2.5)` was `2`. It now refuses a fraction until exact
+  rationals exist. `exact` and `inexact`, R7RS's names, are bound.
+- `(expt 2 10)` was `1024.0`. An exact base to an exact non-negative
+  power is now exact.
+- `abs`, `gcd`, `lcm` and the bitwise family returned a 32-bit
+  truncation of a wider result.
+- A vector as a procedure took a fixnum index only, so `([10 20 30] 1.0)`
+  gave the default where `vector-ref` gave `20`.
+
+The bitwise family is two's complement on integers of any width (SRFI
+151), so it no longer wraps at 32 bits; the u32 family is unchanged.
+Primitives that hand a count to the WebGPU bridge as a C `int` now refuse
+one past 2^31 rather than truncate it. Guarded in layer 30.
+
 #### ⚠️ Open: found on short programs typed one line at a time
 
 These turned up when vxs ran short programs that people typed, one line at a time. Each one has a short repro.
@@ -2534,7 +2565,7 @@ None has a fix yet.
 - **`string-length` counts bytes.** `(string-length "ü")` gives `2`, where R7RS says characters. Columns that
   hold non-ASCII text do not align.
 - **Common procedures are missing:** `sort`, `fold`, `string-downcase`, `string-upcase`, `string-index`,
-  `string-search-forward`, `exact`. Programs wrote `string-trim`, `string-downcase`, `string-prefix?`, an
+  `string-search-forward` (`exact` is now bound). Programs wrote `string-trim`, `string-downcase`, `string-prefix?`, an
   insertion sort, `sum` and `iota` for themselves.
 - **No exact rationals.** `1/3` reads as a symbol, so it is an unbound variable.
 
