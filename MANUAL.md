@@ -2520,8 +2520,8 @@ A fixnum used to be a signed 32-bit integer, and anything wider became a
 flonum: `(* 65536 65536)` was `4294967296.0`, and every u32 above 2^31 was
 inexact. A fixnum now holds any integer in [-2^47, 2^47), the whole
 payload of a NaN-boxed value. The invariant every constructor keeps: an
-integer that fits is a fixnum. Past 2^47 the result is still a flonum for
-now; bignums come next, and then no integer is ever a flonum.
+integer that fits is a fixnum. Past 2^47 an integer is a bignum (next
+entry), so no exact integer is ever a flonum.
 
 Found on the way, each a wrong answer given without a word:
 
@@ -2568,6 +2568,50 @@ The lax `equal?` had been hiding two primitives that returned an integer
 as a flonum: `rng-u32!`, whose draws lib/threefry.scm gives as exact, and
 the counters of `vm-stats`. Both are exact now. `equal?` on two maps is
 still identity (below). Guarded in layer 30.
+
+#### ✅ Exact integers have no size limit: bignums — **done**
+
+An exact integer outside the fixnum range is a bignum: a heap object
+holding libtommath's digits (vendored in src/third_party/libtommath,
+public domain under the Unlicense; VENDORED.md says where it came from
+and why it was chosen over GMP). To a program, fixnum and bignum are one
+type. A result back in range comes back as a fixnum, so `eqv?` on exact
+integers is equality of value. They read and print exactly in any radix;
+`(string->number "ffffffffffffffffffff" 16)` used to fail. A bignum
+literal compiles, ahead of time too, and a bignum map key is found by
+value.
+
+Arithmetic, comparison and the integer operations (`quotient`,
+`remainder`, `modulo`, `gcd`, `lcm`, `even?`, `odd?`, `expt`, `square`,
+`abs`, `sqrt`, `exact`, the bitwise family and `ash`) all take bignums.
+What they give:
+
+- Conversion to a flonum rounds to nearest, ties to even, and is
+  infinite only past the largest double. libtommath's own conversion is
+  not guaranteed to round, so vxs has its own.
+- `=`, `<` and the rest compare a bignum against a flonum exactly, by
+  taking the flonum's exact value. That keeps them transitive, as R7RS
+  §6.2.6 requires: `(= (- (inexact (expt 2 1000)) 1) (inexact (expt 2
+  1000)))` is `#t` in floating point, and still `(= (inexact (expt 2
+  1000)) (+ (expt 2 1000) 1))` is `#f`.
+- `(sqrt 16)` is `4`: R7RS asks for an exact root of an exact perfect
+  square. Before, it was `4.0`.
+- `log` of a bignum beyond the double range is finite.
+- A shift or a power whose result would pass 2^27 bits (16 MB) is
+  refused with a contract violation, not attempted. 0, 1 and -1 to a
+  bignum power are answered without computing it.
+
+Two fixnums, or two immediate numbers, take a fast path through `+`, `-`,
+`*` and the comparisons, and `exact`, `gcd` and `expt` make no bignum
+temporary for a fixnum answer. fib, a flonum loop, an integer loop and
+demos/lda-bars time the same as before, within noise.
+
+Found on the way: the ahead-of-time compiler wrote doubles with 16
+significant digits, which does not round-trip every double, and had no
+spelling for an infinity, so a program with `inf` in it failed to compile.
+It now writes 17 digits, and the infinities and NaN by name. Guarded in
+layer 31, whose expected values come from Python's integers
+(31_bignums.py); r4rstest's bignum section now runs, and passes.
 
 #### ⚠️ Open: found on short programs typed one line at a time
 

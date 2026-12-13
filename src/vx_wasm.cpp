@@ -1418,7 +1418,7 @@ static void register_wasm_primitives(VM &vm) {
     }
     ObjHandle *sh = args[1].as_ptr<ObjHandle>();
     if (sh->released) vm.raise_contract("gpu-run-kernel!: shader handle was released");
-    if (!args[2].is_number()) {
+    if (!vxs_is_number(args[2])) {
       vm.raise_contract("gpu-run-kernel!: expected a number for time, got " +
                         vm.format_value(args[2]));
     }
@@ -1483,7 +1483,7 @@ static void register_wasm_primitives(VM &vm) {
     if (instances < 0) {
       vm.raise_contract("gpu-draw-instances!: instance count cannot be negative");
     }
-    if (!args[4].is_number()) {
+    if (!vxs_is_number(args[4])) {
       vm.raise_contract("gpu-draw-instances!: expected a number for time, got " +
                         vm.format_value(args[4]));
     }
@@ -1498,7 +1498,7 @@ static void register_wasm_primitives(VM &vm) {
     double camv[4];
     for (int i = 0; i < 4; ++i) {
       Value cv = cam->get(static_cast<uint32_t>(i));
-      if (!cv.is_number()) {
+      if (!vxs_is_number(cv)) {
         vm.raise_contract("gpu-draw-instances!: camera components must be "
                           "numbers, got " + vm.format_value(cv));
       }
@@ -1670,7 +1670,7 @@ static void register_wasm_primitives(VM &vm) {
     double camv[4];
     for (int i = 0; i < 4; ++i) {
       Value cv = cam->get(static_cast<uint32_t>(i));
-      if (!cv.is_number()) {
+      if (!vxs_is_number(cv)) {
         vm.raise_contract("gpu-draw-buffer!: camera components must be numbers, got " +
                           vm.format_value(cv));
       }
@@ -1752,7 +1752,7 @@ static void register_wasm_primitives(VM &vm) {
     double camv[4];
     for (int i = 0; i < 4; ++i) {
       Value cv = cam->get(static_cast<uint32_t>(i));
-      if (!cv.is_number()) {
+      if (!vxs_is_number(cv)) {
         vm.raise_contract("gpu-draw-geometry!: camera components must be numbers, got " +
                           vm.format_value(cv));
       }
@@ -2194,7 +2194,7 @@ const char *vxs_eval_json(const char *code) {
     } else {
       Value rv = outcome.result;
       std::string formatted = g_vm->format_value(rv);
-      std::string type_name = rv.is_int() ? "integer" :
+      std::string type_name = vxs_is_exact_integer(rv) ? "integer" :
                               rv.is_double() ? "real" :
                               rv.is_symbol() ? "symbol" :
                               rv.is_bool() ? "boolean" :

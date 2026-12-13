@@ -483,26 +483,13 @@ private:
     char *endptr = nullptr;
     const char *begin = token.data();
 
-    // Check if it looks like an integer. Fixnums are 48-bit (see
-    // Value::from_int), and anything wider becomes a flonum (until
-    // bignums) — the same
-    // promotion arithmetic already performs on overflow. Truncating to
-    // int32_t here instead, as this used to, silently read 4294967295 as
-    // -1 and 2147483648 as -2147483648: a literal quietly becoming a
-    // different number, which is about the worst failure a reader has.
-    errno = 0;
-    long long int_val = std::strtoll(begin, &endptr, 10);
-    if (endptr == begin + token.size()) {
-      if (errno != ERANGE &&
-          Value::fits_fixnum(int_val)) {
-        return Value::from_int(int_val);
-      }
-      // Too wide for a fixnum — reparse as a double so magnitudes beyond
-      // long long (1e30, say) land correctly rather than clamping.
-      double wide = std::strtod(begin, &endptr);
-      if (endptr == begin + token.size()) return Value::from_double(wide);
-      return Value::from_double(static_cast<double>(int_val));
-    }
+    // An integer, exact whatever its size: a fixnum, or past 2^47 a
+    // bignum. Reading one too wide as int32_t, as this once did, turned
+    // 4294967295 into -1; reading one past 2^53 as a double rounded it.
+    // Either is a literal quietly becoming a different number, which is
+    // about the worst failure a reader has.
+    Value integer;
+    if (vxs_parse_integer(vm, token, 10, integer)) return integer;
 
     // Check if it's a float
     double double_val = std::strtod(begin, &endptr);

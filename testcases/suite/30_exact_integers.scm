@@ -3,10 +3,9 @@
 ;; integers, and eqv? tells exact from inexact
 ;;
 ;; A fixnum used to be a signed 32-bit integer, and anything wider became
-;; a flonum. It now holds any integer in [-2^47, 2^47). The invariant: an
-;; integer that fits is a fixnum, whatever made it. Past 2^47 the answer is
-;; still a flonum, for now; the tests marked "for now" change when bignums
-;; arrive.
+;; a flonum. It now holds any integer in [-2^47, 2^47), and past that an
+;; integer is a bignum (layer 31). The invariant: an integer that fits is
+;; a fixnum, whatever made it.
 ;;
 ;; The integer operations used to truncate their operands, so (even? 2.5)
 ;; was #t, and to truncate their results to 32 bits, so (ash 1 40) was 0.
@@ -26,16 +25,16 @@
 ;; --- the range ----------------------------------------------------------
 (assert-true "2^47 - 1 reads as exact" (exact? fix-max))
 (assert-true "-2^47 reads as exact" (exact? fix-min))
-(assert-true "2^47 reads as a flonum, for now" (inexact? 140737488355328))
+(assert-true "2^47 reads as exact (a bignum)" (exact? 140737488355328))
 (same? "(* 65536 65536) is exact (it was 4294967296.0)" 4294967296 (* 65536 65536))
 (same? "a u32 above 2^31 is exact" 4294967295 (- (* 65536 65536) 1))
 (same? "sum to the top of the range" fix-max (+ (- fix-max 1) 1))
-(assert-true "one past the top is a flonum, for now" (inexact? (+ fix-max 1)))
-(assert-true "one past the bottom is a flonum, for now" (inexact? (- fix-min 1)))
-(assert-true "negating -2^47 leaves the range, for now" (inexact? (- fix-min)))
-(assert-true "and so does its abs" (inexact? (abs fix-min)))
+(same? "one past the top is exact" 140737488355328 (+ fix-max 1))
+(same? "one past the bottom is exact" -140737488355329 (- fix-min 1))
+(same? "negating -2^47 leaves the fixnum range, exactly" 140737488355328 (- fix-min))
+(same? "and so does its abs" 140737488355328 (abs fix-min))
 (same? "square of 46341 is exact (it passes 2^31)" 2147488281 (square 46341))
-(assert-true "square past 2^63 does not wrap" (> (square fix-max) 1e28))
+(same? "square past 2^63 is exact" 19807040628565802923409276929 (square fix-max))
 (same? "string->number reads 2^47 - 1 exactly" fix-max (string->number "140737488355327"))
 (same? "and in hex" 281474976710655 (string->number "ffffffffffff" 16))
 (assert-equal "number->string writes it back" "140737488355327" (number->string fix-max))
@@ -46,7 +45,7 @@
 (same? "(expt -3 3)" -27 (expt -3 3))
 (same? "an inexact base stays inexact" 8.0 (expt 2.0 3))
 (same? "a negative power is inexact, until rationals" 0.5 (expt 2 -1))
-(assert-true "past the range, a flonum for now" (inexact? (expt 2 64)))
+(same? "past the fixnum range, exact" 18446744073709551616 (expt 2 64))
 
 ;; --- the integer division family ----------------------------------------
 (same? "quotient" 3 (quotient 7 2))
@@ -55,7 +54,7 @@
 (same? "an inexact operand gives an inexact result" 3.0 (quotient 7.0 2))
 (same? "modulo of an inexact" 1.0 (modulo -7.0 2))
 (same? "wide operands" 46912496118442 (quotient fix-max 3))
-(assert-true "-2^47 / -1 leaves the range, for now" (inexact? (quotient fix-min -1)))
+(same? "-2^47 / -1 leaves the fixnum range, exactly" 140737488355328 (quotient fix-min -1))
 (assert-true "quotient refuses a fraction (7.5 was 7)" (fails? (lambda () (quotient 7.5 2))))
 (assert-true "remainder refuses a fractional divisor" (fails? (lambda () (remainder 7 2.5))))
 (assert-true "modulo refuses an infinity" (fails? (lambda () (modulo (/ 1.0 0.0) 2))))
@@ -77,7 +76,7 @@
 (same? "lcm with zero" 0 (lcm 4 0))
 (same? "an inexact operand gives an inexact gcd" 6.0 (gcd 12.0 18))
 (same? "gcd of wide fixnums" 8796093022208 (gcd (* 6 (expt 2 42)) (* 4 (expt 2 42))))
-(assert-true "lcm past 2^63 does not wrap" (> (lcm fix-max (- fix-max 1)) 1e28))
+(same? "lcm past 2^63 is exact" 19807040628565662185920921602 (lcm fix-max (- fix-max 1)))
 (assert-true "gcd refuses a fraction" (fails? (lambda () (gcd 4 2.5))))
 
 ;; --- exact and inexact ----------------------------------------------------
@@ -102,8 +101,8 @@
 (same? "(ash 1 31) is positive (it was -2147483648)" 2147483648 (ash 1 31))
 (same? "(ash 1 40) (it was 0)" 1099511627776 (ash 1 40))
 (same? "(ash 1 46)" 70368744177664 (ash 1 46))
-(assert-true "(ash 1 47) leaves the range, for now" (inexact? (ash 1 47)))
-(assert-true "(ash 1 100) does not wrap or crash" (= (ash 1 100) (expt 2.0 100)))
+(same? "(ash 1 47) leaves the fixnum range, exactly" 140737488355328 (ash 1 47))
+(same? "(ash 1 100) is exact" (expt 2 100) (ash 1 100))
 (same? "a right shift rounds toward negative infinity" -3 (ash -5 -1))
 (same? "a long right shift of a positive is 0" 0 (ash 5 -100))
 (same? "a long right shift of a negative is -1" -1 (ash -5 -100))

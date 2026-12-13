@@ -154,7 +154,9 @@ struct Value {
 
   inline char as_char() const { return static_cast<char>(raw & 0xFF); }
 
-  inline bool is_number() const { return is_int() || is_double(); }
+  // A fixnum or a flonum. Not "a number": a bignum is a heap object this
+  // header cannot see, so primitives ask vxs_is_number() (vx_vm.h).
+  inline bool is_immediate_number() const { return is_int() || is_double(); }
 
   inline bool is_ptr() const { return (raw & TAG_MASK) == TAG_PTR; }
 
@@ -186,7 +188,8 @@ struct Value {
     return d;
   }
 
-  // as_int() and as_real() are total over is_number() and refuse
+  // as_int() and as_immediate_real() are total over is_immediate_number()
+  // and refuse
   // anything else. They used to return 0 and 0.0 for a non-number, which
   // turned every unchecked call site into a source of plausible wrong
   // answers. A primitive reading an argument should use vxs_real_arg,
@@ -213,12 +216,12 @@ struct Value {
     return 0;
   }
 
-  inline double as_real() const {
+  inline double as_immediate_real() const {
     if (is_int())
       return static_cast<double>(as_int());
     if (is_double())
       return as_double();
-    assert(false && "as_real() on a non-number");
+    assert(false && "as_immediate_real() on a non-number");
     return 0.0;
   }
 

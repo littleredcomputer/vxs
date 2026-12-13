@@ -2,6 +2,7 @@
 
 #include <unordered_map>
 #include "vx_value.h"
+#include "third_party/libtommath/tommath.h"
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -37,6 +38,7 @@ enum class ObjType : uint8_t {
   View,
   Generator,
   Record,
+  Bignum,
   // Not a real object kind. destroy_obj stamps it on a QUARANTINED object
   // under --gc-poison, so any later use falls through every switch on type
   // instead of reading a recycled allocation. Last in the enum so no
@@ -433,6 +435,30 @@ struct ObjRecord : Obj {
 // every other language's nil-returning lookup.
 inline Value map_missing() { return Value::boolean_false(); }
 
+//-----------------------------------------------------------------------------
+// Bignum: an exact integer outside the fixnum range
+//-----------------------------------------------------------------------------
+// The invariant: an integer that fits a fixnum is one, so a bignum's value
+// is always below -2^47 or at or above 2^47, and two bignums are eqv? when
+// their values are equal. Immutable once made (Heap::make_bignum), which is
+// what keeps obj_allocated_size the same at the sweep as at allocation.
+// The digits are libtommath's, behind the helpers in vx_vm.h; see
+// third_party/libtommath/VENDORED.md.
+struct ObjBignum : Obj {
+  static constexpr ObjType TYPE_TAG = ObjType::Bignum;
+  mp_int z;
+
+  inline ObjBignum() : Obj(ObjType::Bignum) {
+    z.used = 0;
+    z.alloc = 0;
+    z.sign = MP_ZPOS;
+    z.dp = nullptr;
+  }
+  inline ~ObjBignum() { mp_clear(&z); }
+  ObjBignum(const ObjBignum &) = delete;
+  ObjBignum &operator=(const ObjBignum &) = delete;
+};
+
 // An ORDERED hash map: the entries vector holds insertion order, which is
 // the map's meaning — iteration, printing, map-keys and map-values all read
 // it — and an index beside it answers "where is this key" in O(1).
@@ -478,6 +504,20 @@ struct ObjMap : Obj {
   static constexpr ObjType TYPE_TAG = ObjType::Map;
   static constexpr size_t INDEX_THRESHOLD = 64;
 
+  // The bignum that key is, or nullptr. Like a string, a bignum key
+  // compares by value: (expt 2 100) computed twice is one key.
+  static inline const ObjBignum *bignum_key(Value key) {
+    if (!key.is_ptr()) return nullptr;
+    const Obj *o = key.as_ptr<Obj>();
+    return o->type == ObjType::Bignum ? static_cast<const ObjBignum *>(o) : nullptr;
+  }
+
+  static inline uint64_t bignum_hash(const ObjBignum *b) {
+    uint64_t h = b->z.sign == MP_NEG ? 0x9e3779b97f4a7c15ULL : 0;
+    for (int i = 0; i < b->z.used; ++i) h = KeyHash{}(h ^ static_cast<uint64_t>(b->z.dp[i]));
+    return h;
+  }
+
   // The string that key is, or nullptr. An immediate key (a keyword, a
   // symbol, a number) answers with one tag test and no load.
   static inline const ObjString *string_key(Value key) {
@@ -507,6 +547,7 @@ struct ObjMap : Obj {
   std::vector<std::pair<Value, Value>> entries;
   std::unordered_map<uint64_t, uint32_t, KeyHash> index;      // raw key -> position
   std::unordered_map<std::string_view, uint32_t> strings;     // string key -> position
+  std::unordered_multimap<uint64_t, uint32_t> bignums;        // bignum hash -> position
   bool indexed = false;
 
   inline ObjMap() : Obj(ObjType::Map) {}
@@ -525,6 +566,7 @@ struct ObjMap : Obj {
   // so that this one stays what it was before strings were values.
   inline int64_t find(Value key) const {
     if (const ObjString *s = string_key(key)) [[unlikely]] return find_string(s);
+    if (const ObjBignum *b = bignum_key(key)) [[unlikely]] return find_bignum(b);
     if (indexed) {
       auto it = index.find(key.raw);
       return it == index.end() ? -1 : static_cast<int64_t>(it->second);
@@ -543,6 +585,22 @@ struct ObjMap : Obj {
     for (size_t i = 0; i < entries.size(); ++i) {
       const ObjString *e = string_key(entries[i].first);
       if (e && e->view() == s->view()) return static_cast<int64_t>(i);
+    }
+    return -1;
+  }
+
+  [[gnu::noinline]] int64_t find_bignum(const ObjBignum *b) const {
+    if (indexed) {
+      auto [lo, hi] = bignums.equal_range(bignum_hash(b));
+      for (auto it = lo; it != hi; ++it) {
+        const ObjBignum *e = bignum_key(entries[it->second].first);
+        if (e && mp_cmp(&e->z, &b->z) == MP_EQ) return static_cast<int64_t>(it->second);
+      }
+      return -1;
+    }
+    for (size_t i = 0; i < entries.size(); ++i) {
+      const ObjBignum *e = bignum_key(entries[i].first);
+      if (e && mp_cmp(&e->z, &b->z) == MP_EQ) return static_cast<int64_t>(i);
     }
     return -1;
   }
@@ -582,6 +640,7 @@ struct ObjMap : Obj {
     indexed = false;
     index.clear();
     strings.clear();
+    bignums.clear();
     if (entries.size() >= INDEX_THRESHOLD) rebuild_index();
   }
 
@@ -594,7 +653,9 @@ struct ObjMap : Obj {
       n += index.bucket_count() * sizeof(void *)
          + index.size() * (sizeof(uint64_t) + sizeof(uint32_t) + 2 * sizeof(void *))
          + strings.bucket_count() * sizeof(void *)
-         + strings.size() * (sizeof(std::string_view) + sizeof(uint32_t) + 3 * sizeof(void *));
+         + strings.size() * (sizeof(std::string_view) + sizeof(uint32_t) + 3 * sizeof(void *))
+         + bignums.bucket_count() * sizeof(void *)
+         + bignums.size() * (sizeof(uint64_t) + sizeof(uint32_t) + 2 * sizeof(void *));
     }
     return n;
   }
@@ -603,6 +664,8 @@ private:
   inline void add_to_index(Value key, uint32_t position) {
     if (const ObjString *s = string_key(key)) {
       strings.emplace(s->view(), position);
+    } else if (const ObjBignum *b = bignum_key(key)) {
+      bignums.emplace(bignum_hash(b), position);
     } else {
       index.emplace(key.raw, position);
     }
@@ -611,6 +674,7 @@ private:
   inline void rebuild_index() {
     index.clear();
     strings.clear();
+    bignums.clear();
     index.reserve(entries.size() * 2);
     for (size_t i = 0; i < entries.size(); ++i) {
       add_to_index(entries[i].first, static_cast<uint32_t>(i));
@@ -1092,6 +1156,19 @@ public:
     return Rooted(*this, Value::from_ptr(g));
   }
 
+  // A bignum that takes over src's digits, leaving src empty (the caller's
+  // mp_clear of it is then a no-op). src must be outside the fixnum range:
+  // vxs_from_mp (vx_vm.h) is the constructor that decides.
+  inline Value make_bignum(mp_int *src) {
+    ObjBignum *b = allocate<ObjBignum>();
+    mp_exch(&b->z, src);
+    // allocate() charged for an empty ObjBignum. Drop any slack, then
+    // charge for the digits, as make_bytes does for its storage.
+    (void)mp_shrink(&b->z);
+    note_extra_bytes(static_cast<size_t>(b->z.alloc) * sizeof(mp_digit));
+    return Rooted(*this, Value::from_ptr(b));
+  }
+
   // A sealed buffer of n zeroed bytes — fixed size, ready to be viewed.
   inline Value make_bytes(size_t n) {
     ObjBytes *b = allocate<ObjBytes>(ObjBytes::Residency::Sealed);
@@ -1164,6 +1241,10 @@ public:
 
   static inline bool is_record(Value v) {
     return v.is_ptr() && v.as_ptr<Obj>()->type == ObjType::Record;
+  }
+
+  static inline bool is_bignum(Value v) {
+    return v.is_ptr() && v.as_ptr<Obj>()->type == ObjType::Bignum;
   }
 
   static inline bool is_generator(Value v) {
@@ -1266,6 +1347,7 @@ public:
       // it is the sweep that credits it back.
       case ObjType::Generator: return sizeof(ObjGenerator) + ObjGenerator::FIBER_BASELINE_BYTES;
       case ObjType::Record:  return sizeof(ObjRecord) + static_cast<ObjRecord*>(obj)->fields.capacity() * sizeof(Value);
+      case ObjType::Bignum:  return sizeof(ObjBignum) + static_cast<size_t>(static_cast<ObjBignum*>(obj)->z.alloc) * sizeof(mp_digit);
       // Quarantined by --gc-poison: the payload is gone and only the
       // header is kept, so the header is all there is left to charge.
       case ObjType::Poisoned: return sizeof(Obj);
@@ -1332,6 +1414,7 @@ private:
       // scheduler owns and reaps. Nothing else can free it, so this must.
       case ObjType::Generator: static_cast<ObjGenerator*>(obj)->~ObjGenerator(); break;
       case ObjType::Record:  static_cast<ObjRecord*>(obj)->~ObjRecord(); break;
+      case ObjType::Bignum:  static_cast<ObjBignum*>(obj)->~ObjBignum(); break;
       case ObjType::Poisoned: break;   // already quarantined; nothing owns anything
     }
     // QUARANTINE instead of freeing, under --gc-poison.

@@ -578,6 +578,41 @@ SECTION(6 5 6)
 (mult-float-print-test #t)  ==> #t
 (mult-float-print-test #t)  ==> #t
 
+;testing bignums;
+SECTION(6 5 7)
+(#<primitive:modulo> 33333333333333333333 3)  ==> 0
+(#<primitive:modulo> 33333333333333333333 -3)  ==> 0
+(#<primitive:remainder> 33333333333333333333 3)  ==> 0
+(#<primitive:remainder> 33333333333333333333 -3)  ==> 0
+(#<primitive:modulo> 33333333333333333332 3)  ==> 2
+(#<primitive:modulo> 33333333333333333332 -3)  ==> -1
+(#<primitive:remainder> 33333333333333333332 3)  ==> 2
+(#<primitive:remainder> 33333333333333333332 -3)  ==> 2
+(#<primitive:modulo> -33333333333333333332 3)  ==> 1
+(#<primitive:modulo> -33333333333333333332 -3)  ==> -2
+(#<primitive:remainder> -33333333333333333332 3)  ==> -2
+(#<primitive:remainder> -33333333333333333332 -3)  ==> -2
+(#<primitive:modulo> 3 33333333333333333333)  ==> 3
+(#<primitive:modulo> -3 33333333333333333333)  ==> 33333333333333333330
+(#<primitive:remainder> 3 33333333333333333333)  ==> 3
+(#<primitive:remainder> -3 33333333333333333333)  ==> -3
+(#<primitive:modulo> 3 -33333333333333333333)  ==> -33333333333333333330
+(#<primitive:modulo> -3 -33333333333333333333)  ==> -3
+(#<primitive:remainder> 3 -33333333333333333333)  ==> 3
+(#<primitive:remainder> -3 -33333333333333333333)  ==> -3
+(#<primitive:modulo> -2177452800 86400)  ==> 0
+(#<primitive:modulo> 2177452800 -86400)  ==> 0
+(#<primitive:modulo> 2177452800 86400)  ==> 0
+(#<primitive:modulo> -2177452800 -86400)  ==> 0
+(#<primitive:modulo> 0 -2177452800)  ==> 0
+(remainder #t)  ==> #t
+(remainder #t)  ==> #t
+SECTION(6 5 8)
+(#<primitive:string->number> "281474976710655325431")  ==> 281474976710655325431
+(#<primitive:number->string> 281474976710655325431)  ==> "281474976710655325431"
+
+Passed all tests
+
 To fully test continuations do:
 (test-cont)
 

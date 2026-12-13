@@ -38,6 +38,7 @@
 (load "testcases/suite/28_mh.scm")
 (load "testcases/suite/29_numeric_args.scm")
 (load "testcases/suite/30_exact_integers.scm")
+(load "testcases/suite/31_bignums.scm")
 
 (if (total-summary)
     (display "\n>>> ALL SUITES COMPLETED WITH ZERO ERRORS.\n\n")

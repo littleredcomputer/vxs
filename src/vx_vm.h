@@ -792,8 +792,10 @@ struct VM {
     // for now includes a whole flonum. It used to take a fixnum only, so
     // ([10 20 30] 1.0) gave the default where (vector-ref v 1.0) gave 20.
     ObjVector *v = callee.as_ptr<ObjVector>();
-    if (args[0].is_number()) {
-      double ix = args[0].as_real();
+    // Immediate numbers only: a bignum is never an index in range, so it
+    // gives the default, as any other out-of-range index does.
+    if (args[0].is_immediate_number()) {
+      double ix = args[0].as_immediate_real();
       if (ix >= 0 && ix < static_cast<double>(v->size) && ix == std::floor(ix))
         return v->get(static_cast<uint32_t>(ix));
     }
@@ -1188,16 +1190,85 @@ private:
 // Small integers arrive as ints and everything else as doubles, so a
 // primitive that wants a number has to ask which — the same two-line dance
 // view-set! does.
-inline double vxs_as_num(Value v) {
-  return v.is_int() ? static_cast<double>(v.as_int()) : v.as_real();
+//-----------------------------------------------------------------------------
+// Numbers: fixnum, flonum, bignum
+//-----------------------------------------------------------------------------
+// The exact integers are fixnums and bignums, and the invariant is that an
+// integer that fits a fixnum is one. These helpers are the only code that
+// knows a bignum is a libtommath mp_int, besides ObjBignum itself, so that
+// the library can be replaced (see third_party/libtommath/VENDORED.md).
+//
+// Value::is_number() and as_real() know nothing of the heap, so a primitive
+// asks vxs_is_number() and reads vxs_as_num() instead.
+
+inline bool vxs_is_bignum(Value v) { return Heap::is_bignum(v); }
+inline bool vxs_is_exact_integer(Value v) { return v.is_int() || Heap::is_bignum(v); }
+inline bool vxs_is_number(Value v) { return v.is_immediate_number() || Heap::is_bignum(v); }
+inline const mp_int *vxs_mp(Value v) { return &v.as_ptr<ObjBignum>()->z; }
+
+// libtommath reports failure as a return code: out of memory, or a request
+// past its size limit. Neither can be answered with a value, and callers
+// check sizes they can foresee (vxs_bignum_bits_ok) before computing.
+[[noreturn]] void vxs_mp_failed(mp_err e);
+inline void mp_ok(mp_err e) {
+  if (e != MP_OKAY) [[unlikely]] vxs_mp_failed(e);
 }
 
-// An exact integer from an int64_t: a fixnum where it fits. Past the
-// fixnum range it is, for now, a flonum, as it was past 32 bits before;
-// step 4 of the numbers work makes it a bignum. Every primitive that
-// computes an integer it has not range-checked returns through here.
-inline Value vxs_integer(int64_t i) {
-  return Value::fits_fixnum(i) ? Value::from_int(i) : Value::from_double(static_cast<double>(i));
+// A scratch mp_int, cleared when it goes out of scope.
+struct MpTemp {
+  mp_int z;
+  MpTemp() { mp_ok(mp_init(&z)); }
+  ~MpTemp() { mp_clear(&z); }
+  MpTemp(const MpTemp &) = delete;
+  MpTemp &operator=(const MpTemp &) = delete;
+  mp_int *operator&() { return &z; }
+};
+
+// An exact integer as an mp_int to read: a bignum's own digits, or tmp
+// set from a fixnum. Valid while v is live and tmp in scope.
+inline const mp_int *vxs_as_mp(Value v, MpTemp &tmp) {
+  if (Heap::is_bignum(v)) return vxs_mp(v);
+  mp_set_i64(&tmp.z, v.as_int());
+  return &tmp.z;
+}
+
+// The exact integer r: a fixnum where it fits, else a bignum that takes
+// over r's digits. The one place a computed bignum is born, so the
+// invariant lives here.
+inline Value vxs_from_mp(VM &vm, mp_int *r) {
+  if (mp_count_bits(r) <= 48) {
+    int64_t i = mp_get_i64(r);
+    if (Value::fits_fixnum(i)) return Value::from_int(i);
+  }
+  return vm.heap.make_bignum(r);
+}
+
+// An exact integer from an int64_t: a fixnum where it fits, else a bignum.
+// Every primitive that computes an integer it has not range-checked
+// returns through here or vxs_from_mp.
+inline Value vxs_integer(VM &vm, int64_t i) {
+  if (Value::fits_fixnum(i)) return Value::from_int(i);
+  MpTemp t;
+  mp_set_i64(&t.z, i);
+  return vxs_from_mp(vm, &t.z);
+}
+
+// Bignum <-> double. Both round correctly (vx_vm.cpp): the double nearest
+// the bignum, ties to even, and inf past the double range; and the exact
+// value of a finite, integral double.
+double vxs_bignum_to_double(const mp_int *z);
+void vxs_double_to_mp(double d, mp_int *out);
+
+// Text: digits of a bignum in radix 2..36, and an integer token of any
+// size (an optional sign and digits only; false for anything else).
+std::string vxs_bignum_to_string(const mp_int *z, int radix);
+bool vxs_parse_integer(VM &vm, std::string_view text, int radix, Value &out);
+
+// A number as a double: inexact, and correctly rounded for a bignum.
+inline double vxs_as_num(Value v) {
+  if (v.is_int()) return static_cast<double>(v.as_int());
+  if (v.is_double()) return v.as_double();
+  return vxs_bignum_to_double(vxs_mp(v));
 }
 
 // A fixnum that a C int holds. Arguments handed on as an int (to the
@@ -1243,7 +1314,7 @@ enum class NumArg { Real, Index, Count };
 
 inline bool vxs_check_num(VM &vm, Value v, const char *who, NumArg kind,
                                  double &out, std::string &why) {
-  if (!v.is_number()) {
+  if (!vxs_is_number(v)) {
     why = std::string(who) + ": contract violation, expected " +
           (kind == NumArg::Real ? "a number" : "an integer") + ", got " + vm.format_value(v);
     return false;

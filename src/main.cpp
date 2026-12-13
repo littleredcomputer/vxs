@@ -264,7 +264,16 @@ static std::string emit_value_expr(VM &compile_vm, Value v, const std::vector<Ob
   if (v.is_int()) {
     out << "Value::from_int(" << v.as_int() << ")";
   } else if (v.is_double()) {
-    out << "Value::from_double(" << std::setprecision(16) << v.as_double() << ")";
+    // 17 significant digits: 16, as this was, does not round-trip every
+    // double. An infinity or a NaN has no C++ literal at all.
+    double d = v.as_double();
+    if (std::isnan(d)) out << "Value::from_double(std::numeric_limits<double>::quiet_NaN())";
+    else if (std::isinf(d)) out << "Value::from_double(" << (d < 0 ? "-" : "") << "std::numeric_limits<double>::infinity())";
+    else out << "Value::from_double(" << std::setprecision(17) << d << ")";
+  } else if (Heap::is_bignum(v)) {
+    // A bignum literal, rebuilt from its digits when the program starts.
+    out << "[&] { Value b; vxs_parse_integer(vm, \"" << vxs_bignum_to_string(vxs_mp(v), 10)
+        << "\", 10, b); return b; }()";
   } else if (v.is_bool()) {
     out << (v.as_bool() ? "Value::boolean_true()" : "Value::boolean_false()");
   } else if (v.is_nil()) {
