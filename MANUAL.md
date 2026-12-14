@@ -2967,6 +2967,10 @@ a ratio constant (one a macro computed) compiles ahead of time too.
   ratio) and the predicates (`exact?`, `rational?`, `integer?`, `finite?`,
   `zero?` and its siblings, which decide exactly) all know ratios. The
   integer operations and indices refuse them.
+- One idiom changes what it prints: rounding to two places with
+  `(/ (round (* 100 v)) 100)` gives `33/100` for an exact `v`, since every
+  step is exact. That is R7RS. For a decimal, divide by `100.` or apply
+  `inexact` to the result, which gives `0.33`.
 
 Two programs in the classic harness relied on `/` being inexact. cf
 prints continued-fraction convergents, now as exact ratios (`(3 2 3/2)`),

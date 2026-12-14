@@ -1206,8 +1206,10 @@ public:
     ObjBignum *b = allocate<ObjBignum>();
     mp_exch(&b->z, src);
     // allocate() charged for an empty ObjBignum. Drop any slack, then
-    // charge for the digits, as make_bytes does for its storage.
-    (void)mp_shrink(&b->z);
+    // charge for the digits, as make_bytes does for its storage. A failed
+    // shrink keeps the slack; nothing else depends on it. (Not a (void)
+    // cast, which GCC does not accept for warn_unused_result: bug 66425.)
+    if (mp_shrink(&b->z) != MP_OKAY) {}
     note_extra_bytes(static_cast<size_t>(b->z.alloc) * sizeof(mp_digit));
     return Rooted(*this, Value::from_ptr(b));
   }
@@ -1218,8 +1220,9 @@ public:
     ObjRatio *r = allocate<ObjRatio>();
     mp_exch(&r->num, num);
     mp_exch(&r->den, den);
-    (void)mp_shrink(&r->num);
-    (void)mp_shrink(&r->den);
+    // A failed shrink keeps the slack, as in make_bignum.
+    if (mp_shrink(&r->num) != MP_OKAY) {}
+    if (mp_shrink(&r->den) != MP_OKAY) {}
     note_extra_bytes(static_cast<size_t>(r->num.alloc + r->den.alloc) * sizeof(mp_digit));
     return Rooted(*this, Value::from_ptr(r));
   }
