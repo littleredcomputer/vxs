@@ -1084,9 +1084,40 @@ A later step can let a map choose its key rule when it is made, the
 R7RS-large way (SRFI 125 hash tables over SRFI 128 comparators).
 
 **`equal?` compares two maps by identity.** `(equal? {:a 1} {:a 1})` is
-`#f`, and so is `equal?` of two lists or vectors that hold such maps. The
-work on string keys did not decide how two whole maps compare; Clojure
-compares their entries. This is open, to revisit.
+`#f`, and so is `equal?` of two lists or vectors that hold such maps.
+
+**Nota bene:** decided 2026-12-14 (Colin; decision 10 in Emmy's
+`design/numbers-inventory.md`), for now. The reasons:
+
+- R7RS's `equal?` compares records and hash tables by `eqv?`, and vxs
+  errs toward the standard.
+- Comparing by contents is a path to deep equality, with its welter of
+  corner cases: order of entries, which equality the values use (`equal?`
+  or `=`, so whether `{:x 1}` is `{:x 1.0}`), maps that contain
+  themselves, and a hash that `equal?` would then owe every map.
+- Nothing in the libraries or tests compares maps by contents.
+
+A program that wants to compare maps by contents says which equality it
+means, in a few lines:
+
+```scheme
+;; Two maps with the same keys, whose values agree by same?. One pass
+;; suffices: equal counts, and every key of a found in b.
+(define (map-same? a b same?)
+  (and (= (map-count a) (map-count b))
+       (let loop ((ks (map-keys a)))
+         (or (null? ks)
+             (and (map-has? b (car ks))
+                  (same? (map-ref a (car ks)) (map-ref b (car ks)))
+                  (loop (cdr ks)))))))
+
+(map-same? {:x 1 :y "a"} {:y "a" :x 1} equal?)   ; #t, order aside
+(map-same? {:x 1} {:x 1.0} equal?)               ; #f
+(map-same? {:x 1} {:x 1.0} =)                    ; #t
+```
+
+If one such procedure turns out to be what most programs want, it can go
+in the library then.
 
 **A keyword lookup did not get slower.** String keys have their own index
 (`ObjMap::strings`) and their own lookup, out of line, so a keyword takes
