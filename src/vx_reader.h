@@ -39,12 +39,6 @@ public:
   Reader(VM &vm, std::string_view source, bool program = true)
       : vm(vm), src(source), cursor(0), program(program) {}
 
-  // How many bytes of `source` this reader has consumed so far — lets a
-  // caller that fed it more than one form's worth of text (e.g. `read`
-  // slurping a whole port's remaining stream to parse just one form)
-  // know how far to rewind the underlying stream afterward.
-  size_t position() const { return cursor; }
-
   Value read_all_forms() {
     GCGuard guard(vm.heap);
     std::vector<Value> forms;
@@ -128,18 +122,30 @@ public:
       size_t start = cursor;
       char first = advance();
       if (std::isalpha(static_cast<unsigned char>(first))) {
-        while (!is_at_end() && std::isalpha(static_cast<unsigned char>(peek()))) {
+        while (!is_at_end() && std::isalnum(static_cast<unsigned char>(peek()))) {
           advance();
         }
       }
       std::string_view name = src.substr(start, cursor - start);
-      // R4RS named character literals (#\Space, #\NEWLINE, ...) are
-      // case-insensitive, unlike everything else in this dialect.
       if (name.size() > 1) {
-        if (iequals(name, "space")) return Value::from_char(' ');
-        if (iequals(name, "newline")) return Value::from_char('\n');
-        if (iequals(name, "tab")) return Value::from_char('\t');
-        if (iequals(name, "return")) return Value::from_char('\r');
+        // R7RS's #\x41, by its hex code. A char is a byte here, so a code
+        // above #\xff has no char; in a string, \x3bb; is λ's UTF-8 bytes.
+        if ((name[0] == 'x' || name[0] == 'X') && is_hex(name.substr(1))) {
+          unsigned long code = std::strtoul(std::string(name.substr(1)).c_str(), nullptr, 16);
+          if (name.size() > 7 || code > 0xff)
+            fault(start - 2, "#\\" + std::string(name) + ": a char is a byte, and this is past #\\xff");
+          return Value::from_char(static_cast<char>(code));
+        }
+        // R7RS's names. Case-insensitive, as in R4RS, unlike everything
+        // else in this dialect.
+        static const std::pair<const char *, char> names[] = {
+            {"space", ' '},     {"newline", '\n'}, {"tab", '\t'},     {"return", '\r'},
+            {"alarm", '\a'},    {"backspace", '\b'}, {"delete", '\x7f'}, {"escape", '\x1b'},
+            {"null", '\0'}};
+        for (const auto &[n, c] : names)
+          if (iequals(name, n)) return Value::from_char(c);
+        // #\ab used to be #\a, and the b vanished.
+        fault(start - 2, "unknown character name #\\" + std::string(name));
       }
       return Value::from_char(name[0]);
     }
@@ -427,6 +433,14 @@ private:
           s += '"';
         else if (esc == '\\')
           s += '\\';
+        else if (esc == 'a')
+          s += '\a';
+        else if (esc == 'b')
+          s += '\b';
+        else if (esc == 'x' || esc == 'X')
+          read_hex_escape(s);
+        else if (esc == ' ' || esc == '\t' || esc == '\n' || esc == '\r')
+          skip_line_continuation(esc);
         else
           s += esc;
       } else {
@@ -441,6 +455,58 @@ private:
     advance();
     // In program text, a literal constant: immutable (R7RS section 3.4).
     return program ? vm.heap.make_immutable_string(s) : vm.heap.make_string(s);
+  }
+
+  static bool is_hex(std::string_view t) {
+    if (t.empty()) return false;
+    for (char c : t)
+      if (!std::isxdigit(static_cast<unsigned char>(c))) return false;
+    return true;
+  }
+
+  // \x<hex>; in a string: a code point, put in as its UTF-8 bytes, as a
+  // literal λ in the source already is.
+  void read_hex_escape(std::string &s) {
+    const size_t at = cursor - 2;
+    size_t start = cursor;
+    while (!is_at_end() && std::isxdigit(static_cast<unsigned char>(peek()))) advance();
+    std::string_view digits = src.substr(start, cursor - start);
+    if (digits.empty() || is_at_end() || peek() != ';')
+      fault(at, "a \\x escape in a string is hex digits and a ;, as \\x41;");
+    advance(); // ';'
+    unsigned long cp = digits.size() > 6 ? 0x110000 : std::strtoul(std::string(digits).c_str(), nullptr, 16);
+    if (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff))
+      fault(at, "\\x" + std::string(digits) + "; is not a Unicode code point");
+    if (cp < 0x80) {
+      s += static_cast<char>(cp);
+    } else if (cp < 0x800) {
+      s += static_cast<char>(0xc0 | (cp >> 6));
+      s += static_cast<char>(0x80 | (cp & 0x3f));
+    } else if (cp < 0x10000) {
+      s += static_cast<char>(0xe0 | (cp >> 12));
+      s += static_cast<char>(0x80 | ((cp >> 6) & 0x3f));
+      s += static_cast<char>(0x80 | (cp & 0x3f));
+    } else {
+      s += static_cast<char>(0xf0 | (cp >> 18));
+      s += static_cast<char>(0x80 | ((cp >> 12) & 0x3f));
+      s += static_cast<char>(0x80 | ((cp >> 6) & 0x3f));
+      s += static_cast<char>(0x80 | (cp & 0x3f));
+    }
+  }
+
+  // R7RS's line continuation: a backslash, spaces or tabs, a line ending,
+  // and the next line's leading spaces and tabs are all nothing.
+  void skip_line_continuation(char esc) {
+    const size_t at = cursor - 2;
+    auto blank = [](char c) { return c == ' ' || c == '\t'; };
+    if (blank(esc)) {
+      while (!is_at_end() && blank(peek())) advance();
+      if (is_at_end() || (peek() != '\n' && peek() != '\r'))
+        fault(at, "a backslash before a space in a string must end its line");
+      esc = advance();
+    }
+    if (esc == '\r' && !is_at_end() && peek() == '\n') advance();
+    while (!is_at_end() && blank(peek())) advance();
   }
 
   Value read_atom() {

@@ -206,6 +206,26 @@ test-aot: vx-scheme
 	  rm -f ack_bin ack_aot.out; \
 	  exit 1; \
 	fi
+	@./vx-scheme -c ../testcases/aot_constants.scm -o aotc_bin > /dev/null
+	@./aotc_bin > aotc_aot.out; ./vx-scheme ../testcases/aot_constants.scm > aotc_interp.out
+	@if diff -q aotc_aot.out aotc_interp.out > /dev/null 2>&1; then \
+	  echo "  ✅ [PASS] AOT constants and a top-level touch match the interpreter"; \
+	  rm -f aotc_bin aotc_aot.out aotc_interp.out; \
+	else \
+	  echo "  ❌ [FAIL] AOT differs from the interpreter on aot_constants.scm"; \
+	  diff aotc_aot.out aotc_interp.out || true; \
+	  rm -f aotc_bin aotc_aot.out aotc_interp.out; \
+	  exit 1; \
+	fi
+
+# Differential testing: generated programs, each run by the interpreter, by
+# an AOT binary and by the wasm build, which must print the same thing and
+# fail the same way. A disagreement is shrunk to the smallest program that
+# shows it. Not in `test`: about a minute a seed, almost all of it AOT
+# compiles. testcases/test_backends.js says what it compares and how.
+test-backends: vx-scheme wasm
+	@echo "=== RUNNING GENERATED PROGRAMS ON THE INTERPRETER, AOT AND WASM ==="
+	$(Q)$(NODE) ../testcases/test_backends.js --seeds 1-3 --examples 100
 
 # The REPL over a PIPE. Worth a test because its failure mode is silent:
 # without --repl a non-tty stdin is slurped to EOF and evaluated as a

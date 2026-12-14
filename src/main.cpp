@@ -28,61 +28,12 @@ static Value eval_string(VM &vm, const std::string &code, bool &ok, std::string 
       Compiler compiler(vm);
       ObjClosure *closure = compiler.compile_top_level(form);
 
-      Fiber fiber(__FILE__, __LINE__);
-      // Pinned for as long as this scope holds it: the loop below drives
-      // the scheduler while `fiber` is Suspended, and nothing else roots
-      // it then.
-      VM::FiberPin pin(vm, fiber);
-      fiber.push(Value::from_ptr(closure));
-      size_t frame_slots = std::max<size_t>(1, closure->max_locals);
-      fiber.stack.resize(frame_slots, Value::unspecified());
-      fiber.frames.push_back({closure, closure->chunk->code.data(), 0});
-
-      // UNBOUNDED: a top-level script that never terminates is the
-      // program's bug, same as in any interpreter — not the VM's to cap.
-      VM::StepResult res = vm.step_fiber(fiber);
-
-      // A top-level form can suspend: on (yield), or on (touch) of a
-      // future that has not settled yet. Drive the scheduler and resume,
-      // which is the native embedder's counterpart to what
-      // requestAnimationFrame does in the browser. Without this the form
-      // is silently abandoned mid-expression and evaluates to nothing.
-      while (res == VM::StepResult::Yielded &&
-             fiber.state == Fiber::State::Suspended) {
-        vm.step_all_active_fibers();
-        // Blocked on a future that nothing left can settle: no fiber is
-        // computing it and none is running to start. Report it rather
-        // than spinning forever — a hang here is indistinguishable from
-        // a slow program, and this is neither.
-        if (Heap::is_future(fiber.awaited) && vm.active_fibers.empty()) {
-          ObjFuture *awaited = fiber.awaited.as_ptr<ObjFuture>();
-          // `external` is the difference between a deadlock and a slow
-          // GPU: both look like "not completed, no fiber". Only the first
-          // is a bug. (The native CLI has no event loop to settle an
-          // external future, so one here really is terminal — but say so
-          // in those terms rather than calling it a deadlock.)
-          if (!awaited->is_completed && !awaited->fiber && awaited->external) {
-            ok = false;
-            err_msg = "[VM Error] touch: awaiting an external future, but this "
-                      "host has no event loop to settle it";
-            return Value::unspecified();
-          }
-          if (!awaited->is_completed && !awaited->fiber) {
-            ok = false;
-            err_msg = "[VM Error] touch: awaiting a future that nothing "
-                      "can complete (deadlock)";
-            return Value::unspecified();
-          }
-        }
-        res = vm.step_fiber(fiber);
-      }
-
-      if (res == VM::StepResult::Error || fiber.state == Fiber::State::Error) {
+      Value result;
+      if (!vxs_run_top_level(vm, closure, result, err_msg)) {
         ok = false;
-        err_msg = fiber.error_message.empty() ? "[VM Error] Execution error" : fiber.error_message;
         return Value::unspecified();
       }
-      last_res = fiber.result;
+      last_res = result;
     }
     ok = true;
     return last_res;
@@ -218,24 +169,27 @@ static void run_repl(VM &vm) {
 #include <unordered_set>
 #include <iomanip>
 
-// Escapes a Scheme string constant for embedding in generated C++ source
-// (AOT compile_standalone / --emit-cpp) — without this, a `"` or `\` in
-// the original string, or a raw control character like newline, would
-// land in the generated make_string("...") call and either break the
-// C++ literal or silently change the string's contents.
-static std::string escape_cpp_string(const std::string &s) {
-  std::string out;
-  out.reserve(s.size());
+// A Scheme string or a symbol's name as a C++ expression for the generated
+// source (AOT compile_standalone / --emit-cpp): a string_view of a literal
+// with its length given, so that a NUL inside it does not end it. A `"` or
+// `\`, and any byte outside printable ASCII, is escaped; the rest are
+// themselves. Octal, not \x: an octal escape stops at three digits, and a
+// hex escape would run on into a following "a" or "7".
+static std::string cpp_string_view(std::string_view s) {
+  std::string out = "std::string_view(\"";
   for (unsigned char c : s) {
-    switch (c) {
-      case '"': out += "\\\""; break;
-      case '\\': out += "\\\\"; break;
-      case '\n': out += "\\n"; break;
-      case '\t': out += "\\t"; break;
-      case '\r': out += "\\r"; break;
-      default: out += static_cast<char>(c); break;
+    if (c == '"' || c == '\\') {
+      out += '\\';
+      out += static_cast<char>(c);
+    } else if (c >= 0x20 && c < 0x7f) {
+      out += static_cast<char>(c);
+    } else {
+      char buf[5];
+      std::snprintf(buf, sizeof buf, "\\%03o", c);
+      out += buf;
     }
   }
+  out += "\", " + std::to_string(s.size()) + ")";
   return out;
 }
 
@@ -264,12 +218,13 @@ static std::string emit_value_expr(VM &compile_vm, Value v, const std::vector<Ob
   if (v.is_int()) {
     out << "Value::from_int(" << v.as_int() << ")";
   } else if (v.is_double()) {
-    // 17 significant digits: 16, as this was, does not round-trip every
-    // double. An infinity or a NaN has no C++ literal at all.
+    // A hexadecimal literal, which is exact: decimal at 17 digits
+    // round-trips too, but wrote -0.0 as -0, an int, and so rebuilt +0.0.
+    // An infinity or a NaN has no C++ literal at all.
     double d = v.as_double();
     if (std::isnan(d)) out << "Value::from_double(std::numeric_limits<double>::quiet_NaN())";
     else if (std::isinf(d)) out << "Value::from_double(" << (d < 0 ? "-" : "") << "std::numeric_limits<double>::infinity())";
-    else out << "Value::from_double(" << std::setprecision(17) << d << ")";
+    else out << "Value::from_double(" << std::hexfloat << d << std::defaultfloat << ")";
   } else if (Heap::is_ratio(v)) {
     // A ratio constant (one a macro computed, say), rebuilt from its text.
     out << "vxs_ratio_from_text(vm, \"" << compile_vm.format_value(v) << "\")";
@@ -289,11 +244,11 @@ static std::string emit_value_expr(VM &compile_vm, Value v, const std::vector<Ob
     // newline, etc.).
     out << "Value::from_char(static_cast<char>(" << static_cast<int>(v.as_char()) << "))";
   } else if (v.is_symbol()) {
-    out << "Value::from_symbol_id(vm.intern(\"" << compile_vm.get_symbol_name(v.as_symbol_id()) << "\"))";
+    out << "Value::from_symbol_id(vm.intern(std::string(" << cpp_string_view(compile_vm.get_symbol_name(v.as_symbol_id())) << ")))";
   } else if (v.is_keyword()) {
-    out << "Value::from_keyword_id(vm.intern(\"" << compile_vm.get_symbol_name(v.as_keyword_id()) << "\"))";
+    out << "Value::from_keyword_id(vm.intern(std::string(" << cpp_string_view(compile_vm.get_symbol_name(v.as_keyword_id())) << ")))";
   } else if (Heap::is_string(v)) {
-    out << "vm.heap.make_immutable_string(\"" << escape_cpp_string(std::string(v.as_ptr<ObjString>()->view())) << "\")";
+    out << "vm.heap.make_immutable_string(" << cpp_string_view(v.as_ptr<ObjString>()->view()) << ")";
   } else if (Heap::is_cons(v)) {
     out << "vm.heap.cons(" << emit_value_expr(compile_vm, Heap::car(v), closures)
         << ", " << emit_value_expr(compile_vm, Heap::cdr(v), closures) << ")";
@@ -387,19 +342,17 @@ using namespace vxs;
   }
 
   int root_ix = static_cast<int>(closures.size()) - 1;
-  out << "  // Root execution fiber\n";
-  out << "  Fiber fiber;\n";
-  out << "  fiber.push(Value::from_ptr(closure_" << root_ix << "));\n";
-  out << "  size_t frame_slots = std::max<size_t>(1, closure_" << root_ix << "->max_locals);\n";
-  out << "  fiber.stack.resize(frame_slots, Value::unspecified());\n";
-  out << "  fiber.frames.push_back({closure_" << root_ix << ", closure_" << root_ix << "->chunk->code.data(), 0});\n\n";
-  out << "  VM::StepResult res = vm.step_fiber(fiber);\n";
-  out << "  if (res == VM::StepResult::Error || fiber.state == Fiber::State::Error) {\n";
-  out << "    std::cerr << (fiber.error_message.empty() ? \"[VM Error] Execution error\" : fiber.error_message) << std::endl;\n";
+  // Run as the interpreter runs a form, by the same routine, so that a
+  // touch or a yield at top level means the same thing in both.
+  out << "  // Root execution\n";
+  out << "  Value result;\n";
+  out << "  std::string err;\n";
+  out << "  if (!vxs_run_top_level(vm, closure_" << root_ix << ", result, err)) {\n";
+  out << "    std::cerr << err << std::endl;\n";
   out << "    return 1;\n";
   out << "  }\n";
-  out << "  if (!fiber.result.is_unspecified()) {\n";
-  out << "    std::cout << vm.format_value(fiber.result) << std::endl;\n";
+  out << "  if (!result.is_unspecified()) {\n";
+  out << "    std::cout << vm.format_value(result) << std::endl;\n";
   out << "  }\n";
   out << "  return 0;\n";
   out << "}\n";

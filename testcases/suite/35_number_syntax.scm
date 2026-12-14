@@ -85,9 +85,10 @@
             (assert-true (string-append "reading " text " is an error") (fails? (lambda () (reads text))))
             (assert-false (string-append "while (string->number \"" text "\") is #f") (string->number text)))
           '("#xZZ" "#e" "#x1.5" "#x#x1" "#e#i1"))
-(assert-true "a read error leaves the port where it was, so it fails again"
-             (let ((p (open-input-string "1e500 after")))
-               (and (fails? (lambda () (read p))) (fails? (lambda () (read p))))))
+(assert-equal "a read error takes the bad datum, and the next read goes on after it"
+              'after
+              (let ((p (open-input-string "1e500 after")))
+                (and (fails? (lambda () (read p))) (read p))))
 
 ;; --- string->number -----------------------------------------------------------
 (same? "a radix argument is the default" 255 (string->number "ff" 16))

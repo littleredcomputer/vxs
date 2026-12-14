@@ -238,12 +238,16 @@
       (if (error-object? r) (list 'raised (error-object-message r)) r))))
 
 ;;--- traces ---------------------------------------------------------------
-;; A trace maps each address to a choice, {:form f :retval v}, or to the
-;; trace of a nested generator, and :retval to the generator's value. A
-;; choice keeps its distribution's form, so that a shrinker knows what
-;; simpler means for it.
+;; A trace maps each address to a choice, or to the trace of a nested
+;; generator, and :retval to the generator's value. A choice keeps its
+;; distribution's form, so that a shrinker knows what simpler means for it.
+;; It is a record, not a map: as the map {:form f :retval v}, it could not
+;; be told from the trace of a generator that had a choice at :form.
 
-(define (choice? x) (and (map? x) (map-has? x :form)))
+(define-record-type <choice>
+  (make-choice form value) choice?
+  (form choice-form)
+  (value choice-value))
 
 ;; Whether d can produce v at all.
 (define (possible? d v)
@@ -266,11 +270,11 @@
          (cond
           ((distribution? thing)
            (let* ((form (dist-form thing))
-                  (v (cond ((and (choice? old) (possible? thing (map-ref old :retval)))
-                            (map-ref old :retval))
+                  (v (cond ((and (choice? old) (possible? thing (choice-value old)))
+                            (choice-value old))
                            ((and simplify (simplest form)) (simplest form))
                            (else (d:sample thing k)))))
-             (map-set! tr address {:form form :retval v})
+             (map-set! tr address (make-choice form v))
              v))
           ((generative-function? thing)
            (let ((sub (gf-driver thing
@@ -299,7 +303,7 @@
               (p (append path (list (car keys)))))
           (loop (cdr keys)
                 (if (choice? v)
-                    (append acc (list (list p (map-ref v :form) (map-ref v :retval))))
+                    (append acc (list (list p (choice-form v) (choice-value v))))
                     (walk v p acc)))))))))
 
 ;;--- shrinking --------------------------------------------------------------
@@ -359,8 +363,8 @@
                  (loop (+ j 1)))))
     (for-each (lambda (key)
                 (let ((v (map-ref c key)))
-                  (if (and (not (exact-integer? key)) (choice? v) (eqv? (map-ref v :retval) n))
-                      (map-set! c key {:form (map-ref v :form) :retval (- n 1)}))))
+                  (if (and (not (exact-integer? key)) (choice? v) (eqv? (choice-value v) n))
+                      (map-set! c key (make-choice (choice-form v) (- n 1))))))
               (map-keys c))
     c))
 
@@ -404,7 +408,10 @@
            (let loop ((i (- (cdr node) 1)))
              (if (>= i 0)
                  (begin
-                   (if (and (map-has? (trace-at best (car node)) i)
+                   ;; trace-at*: an earlier deletion may have taken this
+                   ;; node with it, when it was nested in what went.
+                   (if (and (let ((n (trace-at* best (car node))))
+                              (and (map? n) (not (choice? n)) (map-has? n i)))
                             (try! (trace-update best (car node) (lambda (n) (without n i)))))
                        (set! improved #t))
                    (loop (- i 1))))))
@@ -420,10 +427,10 @@
            (let* ((path (car c))
                   (leaf (trace-at* best path)))
              (if (choice? leaf)
-                 (let* ((form (map-ref leaf :form))
+                 (let* ((form (choice-form leaf))
                         (s (simplest form))
-                        (v (map-ref leaf :retval)))
-                   (define (set-to w) (trace-update best path (lambda (l) {:form form :retval w})))
+                        (v (choice-value leaf)))
+                   (define (set-to w) (trace-update best path (lambda (l) (make-choice form w))))
                    (if (and s (exact-integer? v) (not (= v s)))
                        (if (try! (set-to s))
                            (set! improved #t)

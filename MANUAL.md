@@ -2041,6 +2041,44 @@ A failure found this way is kept as a plain assertion at the end of its
 layer, so it runs under every seed. Hypothesis keeps a database of failing
 examples for the same reason.
 
+### Do the back ends agree?
+
+`make test-backends` generates programs and runs each three ways: by the
+interpreter, as an AOT binary, and in a fresh wasm VM. They must print the
+same thing and fail with the same message. A disagreement is shrunk like
+any failing case, and the smallest program that shows it is printed with
+what each back end made of it:
+
+```
+  The smallest program on which they differ:
+
+    (begin (write (eqv? 0 (touch (future 0)))) (newline))
+
+  interpreter: "#t"
+  aot: ""
+  wasm: "#t"
+```
+
+The programs come from `testcases/programs.scm`, a generative function
+over this section's generators. Expressions are typed, so most programs
+run to the end rather than stopping at a contract violation, and their
+literals lean toward the edges. They use `let`, `lambda`, named-let loops,
+`call/cc`, `guard`, `future` and `touch`, quoted data of every kind, and
+top-level `define`s that later forms use. Choice 0 is always a literal, so
+a shrunk expression is as near to literals as the failure allows.
+
+`testcases/backends.scm` runs `falsify` in the native interpreter, and
+`testcases/test_backends.js` runs the back ends and answers it over a
+pipe. The three share the VM's source, so what this finds is where they
+part. AOT rebuilds every constant from C++ text. Wasm is a 32-bit platform
+with its own libc. And each host has its own loop around the VM. Its first
+runs found three AOT bugs (see section 6). It compiles each program,
+about half a second each, so it is not part of `make test`; three seeds of
+100 programs take about three minutes.
+
+Transcendental functions are left out, because the native and wasm libms
+differ in the last place (section 6), and this comparison is exact.
+
 ---
 
 ## 6. Known gaps and open work
@@ -2054,6 +2092,62 @@ settled; the rest are candidates.
 
 
 ### Correctness gaps
+
+#### ✅ AOT binaries disagreed with the interpreter — **done**
+
+`make test-backends` found three ways, all now fixed and kept as
+`testcases/aot_constants.scm`, which `make test` runs both ways:
+
+- **A top-level `touch` ended the program.** The generated `main` stepped
+  its fiber once, so a form that waited on a future stopped there,
+  silently, with exit status 0. The interpreter and the binary now run
+  each form through one routine, `vxs_run_top_level`.
+- **`-0.0` became `0.0`.** Doubles were written in decimal, and -0.0 at 17
+  digits is `-0`, an int. They are now hexadecimal literals, which are
+  exact.
+- **A string constant ended at a NUL**, and bytes outside ASCII went into
+  the C++ source raw. Strings and symbol names are now escaped in octal
+  and carry their length.
+
+#### Transcendental functions differ between native and wasm — **decided: let them**
+
+`sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `exp`, `log` and `expt` call
+the platform's libm, and macOS's and emscripten's (musl's) disagree in the
+last place: on 30,000 arguments, 1,730 results differed, `tan` on about 40%
+of its arguments and the others on a few percent. `sqrt`, which IEEE
+requires to be correctly rounded, never differed. So the same program can
+print different numbers in the browser and natively, which R7RS allows.
+Decided: each host keeps its own libm, since last-place differences do not
+matter at present. A correctly rounded libm (CORE-MATH, MIT-licensed, a
+file per function) would make every platform agree if that changes.
+`make test-backends` leaves these functions out.
+
+#### ✅ R7RS's character and string escapes — **done**
+
+`#\x41` is `A`, and `#\alarm`, `#\backspace`, `#\delete`, `#\escape`
+and `#\null` join `#\space`, `#\newline`, `#\tab` and `#\return`. In a
+string, `\x3bb;` is a code point, put in as its UTF-8 bytes as a literal λ
+already is, and `\a`, `\b`, `\|` and a backslash ending a line (which
+joins it to the next) are R7RS's. `write` writes a char that is not
+printable ASCII by its name or hex code, so every char reads back.
+
+`#\ab` used to read as `#\a`, silently dropping the `b`; an unknown
+character name is now a read error.
+
+A char is still a byte, not a code point: `#\x3bb` is a read error that
+says so, and `#\λ` reads as λ's first UTF-8 byte and then a symbol. In
+a string `\xe9;` is é's two UTF-8 bytes, where `#\xe9` is the single byte.
+
+#### ✅ `read` reads from a pipe; `read-line` — **done**
+
+`read` used to take in the rest of its port, parse one datum and seek
+back. On a pipe or a terminal it waited for end of file and the seek then
+failed, so a second `read` saw end of file; on a file, reading datum by
+datum copied the rest of the file each time. It now takes characters only
+until the datum is complete (a list or a string at its closer, an atom at
+a delimiter it leaves in the port), so a program can read its input as it
+arrives. A malformed datum is taken too, so the next `read` goes on after
+it rather than failing on it again. R7RS's `read-line` is added.
 
 #### ✅ `guard` is compiled inline — **done**
 

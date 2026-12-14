@@ -162,4 +162,71 @@
 (assert-true "a dotted vector tail is a vector" (vector? (cdr (read (open-input-string "(a . [1 2])")))))
 (assert-equal "and the list before it is kept" '(a b) (let ((x (read (open-input-string "(a b . [1])")))) (list (car x) (cadr x))))
 
+;; --- read takes one datum and no more ------------------------------------
+;; It used to take in the rest of the port and seek back, which a pipe
+;; cannot do; now it takes characters only until the datum is complete.
+;; These are the cases where "complete" takes some knowing.
+(define (read-all text)
+  (let ((p (open-input-string text)))
+    (let loop ((acc '()))
+      (let ((x (read p)))
+        (if (eof-object? x) (reverse acc) (loop (cons x acc)))))))
+(assert-equal "lists, strings and chars that hold brackets, and a comment"
+              '((a #\) "s)" [1 2]) b)
+              (read-all "(a #\\) \"s)\" ; c)\n [1 2]) b"))
+(assert-equal "quote prefixes, vectors and atoms"
+              '('q `(a ,b ,@c) [1 2] x 42 "a\"b" #\A)
+              (read-all "'q `(a ,b ,@c) #(1 2) x 42 \"a\\\"b\" #\\x41"))
+;; Apart: equal? does not yet compare maps (decision 10).
+(assert-equal "a map, and what follows it"
+              '(1 next)
+              (let ((xs (read-all "{:a 1}next"))) (list (map-ref (car xs) :a) (cadr xs))))
+(assert-equal "an atom ends at a delimiter, which the next read starts from"
+              '(foo (bar))
+              (read-all "foo(bar)"))
+(assert-equal "whitespace and a comment after the last datum are end of file"
+              '(1)
+              (read-all "1  ; nothing more\n  "))
+(assert-equal "read leaves the rest of the line for read-char"
+              #\space
+              (let ((p (open-input-string "abc rest"))) (read p) (read-char p)))
+
+;; --- read-line --------------------------------------------------------------
+(define lines (open-input-string "one\r\ntwo\n\nlast"))
+(assert-equal "read-line drops \\n and \\r\\n, keeps an empty line, and ends with eof"
+              '("one" "two" "" "last" #t)
+              (list (read-line lines) (read-line lines) (read-line lines) (read-line lines)
+                    (eof-object? (read-line lines))))
+
+;; --- R7RS character and string syntax --------------------------------------
+(assert-equal "#\\x41 is A, by its hex code" #\A #\x41)
+(assert-equal "#\\x alone is still x" 120 (char->integer #\x))
+(assert-equal "R7RS's names"
+              '(7 8 127 27 0 32 10 9 13)
+              (map char->integer (list #\alarm #\backspace #\delete #\escape #\null
+                                       #\space #\newline #\tab #\return)))
+(assert-equal "a string's \\x escape is a code point, put in as UTF-8"
+              '(65 206 187)
+              (map char->integer (string->list "\x41;\x3bb;")))
+(assert-equal "and \\a, \\b and \\|" '(7 8 124) (map char->integer (string->list "\a\b\|")))
+(assert-equal "a backslash at the end of a line joins it to the next"
+              "ab" "a\
+                     b")
+(for-each (lambda (text)
+            (assert-true (string-append "reading " text " is an error")
+                         (fails? (lambda () (read (open-input-string text))))))
+          '("#\\ab" "#\\x100" "\"\\x41\"" "\"\\xd800;\"" "\"\\x;\""))
+;; Every byte, written as a char and read back.
+(assert-true "write then read gives back every char"
+             (let loop ((i 0))
+               (or (= i 256)
+                   (let ((c (integer->char i)))
+                     (and (eqv? c (read (open-input-string (call-with-output-string
+                                                             (lambda (p) (write c p))))))
+                          (loop (+ i 1)))))))
+(assert-equal "a control char is written by name or hex code"
+              "(#\\alarm #\\x1f #\\xc8)"
+              (call-with-output-string
+                (lambda (p) (write (list (integer->char 7) (integer->char 31) (integer->char 200)) p))))
+
 (suite-summary)

@@ -1308,6 +1308,18 @@ Value vxs_double_to_exact(VM &vm, double d);
 // "num/den" in radix 10: how the ahead-of-time compiler writes a ratio.
 Value vxs_ratio_from_text(VM &vm, const char *text);
 
+// Runs a compiled top-level form to its end, in a fiber of its own. When the
+// form suspends, on (yield) or on touching a future not yet settled, this
+// drives the scheduler and resumes it, and it reports a touch that nothing
+// can ever settle rather than spinning. False on an error, with the message
+// in err.
+//
+// The interpreter and an AOT-compiled binary both run their forms here.
+// The binary used to step its fiber once and stop: a program that touched
+// a future ended at the touch, silently, printing nothing more and exiting
+// 0. testcases/test_backends.js found it.
+bool vxs_run_top_level(VM &vm, ObjClosure *closure, Value &result, std::string &err);
+
 // A number as a double: inexact, and correctly rounded for a bignum or a
 // ratio.
 inline double vxs_as_num(Value v) {

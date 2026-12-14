@@ -86,6 +86,20 @@ std::string VM::format_value(Value v) const {
     if (c == '\n') return "#\\newline";
     if (c == '\t') return "#\\tab";
     if (c == '\r') return "#\\return";
+    if (c == '\0') return "#\\null";
+    if (c == '\a') return "#\\alarm";
+    if (c == '\b') return "#\\backspace";
+    if (c == '\x1b') return "#\\escape";
+    if (c == '\x7f') return "#\\delete";
+    // Any other byte that is not printable ASCII by its hex code, which
+    // reads back: written raw, a control byte is invisible, and a byte
+    // past 127 is half of some UTF-8 character.
+    unsigned char u = static_cast<unsigned char>(c);
+    if (u < 0x20 || u >= 0x7f) {
+      char buf[8];
+      std::snprintf(buf, sizeof buf, "#\\x%x", u);
+      return buf;
+    }
     return std::string("#\\") + c;
   }
   if (v.is_bool()) {
@@ -2372,13 +2386,79 @@ static std::istream *resolve_in(VM &vm, uint32_t argc, Value *args, uint32_t por
 
 // The body of read and read-constant. `program` makes the strings
 // immutable, as in program text (R7RS section 3.4).
+// The text of one datum, taken from `is` and nothing past it: the
+// whitespace and comments before it, then the datum. A list or a string
+// ends at its closer; an atom ends where peek finds a delimiter, which is
+// left in the stream. So nothing is ever read ahead, and a pipe or a
+// terminal can be read a datum at a time.
+//
+// read used to take in the whole rest of the port, parse one datum from
+// it and seek back. On a pipe it waited for end of file and the seek
+// failed, so a second read saw end of file; on a file, reading datum by
+// datum copied the rest of the file each time.
+//
+// This only finds where the datum ends; the Reader parses it, and reports
+// whatever is wrong with it. It knows as much of the syntax as that takes:
+// brackets, strings, ; comments, #\ chars, and the quote prefixes.
+static void take_datum_text(std::istream &is, std::string &out) {
+  constexpr int kEnd = std::char_traits<char>::eof();
+  auto take = [&]() { char c = static_cast<char>(is.get()); out += c; return c; };
+  auto delimiter = [](int c) {
+    return c == kEnd || std::isspace(c) || c == '(' || c == ')' || c == '[' || c == ']' ||
+           c == '{' || c == '}' || c == '"' || c == ';';
+  };
+  auto take_string_rest = [&]() {   // after the opening quote
+    while (is.peek() != kEnd) {
+      char c = take();
+      if (c == '\\') { if (is.peek() != kEnd) take(); }
+      else if (c == '"') return;
+    }
+  };
+  auto take_char_rest = [&]() {     // after #\, as the Reader reads a char
+    if (is.peek() == kEnd) return;
+    if (std::isalpha(static_cast<unsigned char>(take())))
+      while (is.peek() != kEnd && std::isalnum(is.peek())) take();
+  };
+  // Whitespace and comments.
+  while (is.peek() != kEnd) {
+    int c = is.peek();
+    if (std::isspace(c)) take();
+    else if (c == ';') { while (is.peek() != kEnd && is.peek() != '\n') take(); }
+    else break;
+  }
+  if (is.peek() == kEnd) return;
+  char c = take();
+  if (c == '\'' || c == '`' || c == ',') {
+    if (c == ',' && is.peek() == '@') take();
+    take_datum_text(is, out);
+    return;
+  }
+  if (c == '"') { take_string_rest(); return; }
+  if (c == ')' || c == ']' || c == '}') return;   // the Reader says what is wrong
+  bool open = c == '(' || c == '[' || c == '{';
+  if (c == '#') {
+    if (is.peek() == '\\') { take(); take_char_rest(); return; }
+    if (is.peek() == '(' || is.peek() == '{') { take(); open = true; }
+  }
+  if (!open) {   // an atom
+    while (!delimiter(is.peek())) take();
+    return;
+  }
+  int depth = 1;
+  while (depth > 0 && is.peek() != kEnd) {
+    char d = take();
+    if (d == '(' || d == '[' || d == '{') ++depth;
+    else if (d == ')' || d == ']' || d == '}') --depth;
+    else if (d == '"') take_string_rest();
+    else if (d == ';') { while (is.peek() != kEnd && is.peek() != '\n') take(); }
+    else if (d == '#' && is.peek() == '\\') { take(); take_char_rest(); }
+  }
+}
+
 static Value read_datum(VM &vm, uint32_t argc, Value *args, bool program) {
   std::istream *is = resolve_in(vm, argc, args, 0);
-  std::streampos start = is->tellg();
   std::string s;
-  char c;
-  while (is->get(c)) s += c;
-  if (s.empty()) return Value::eof_obj();
+  take_datum_text(*is, s);
   // Covers quote_materialize below too, not just the read itself — it
   // recursively reallocates the whole parsed tree (every cons cell, not
   // just vector/map-shaped parts), and unlike the compiler's use of the
@@ -2390,23 +2470,16 @@ static Value read_datum(VM &vm, uint32_t argc, Value *args, bool program) {
   Reader reader(vm, s, program);
   // A malformed datum is an error the program can handle, like any other:
   // the ReaderError used to escape the subr and end the whole program, so
-  // (read port) on "(1 2" or "1e500" could not be guarded. The port stays
-  // where it was.
+  // (read port) on "(1 2" or "1e500" could not be guarded. Its text has
+  // been taken from the port, so the next read goes on after it, as an
+  // input loop that skips a bad entry wants.
   Value form;
   try {
     form = reader.read_form();
   } catch (const ReaderError &e) {
-    is->clear();
-    is->seekg(start);
     return vm.contract_violation("read", e.what());
   }
-  // Only the reader's own single form should be consumed from the
-  // stream — rewind past whatever it actually read (not the whole
-  // remaining stream, which was just slurped above to give it
-  // something to parse from) so a subsequent read continues from the
-  // right place instead of hitting EOF immediately.
-  is->clear();
-  is->seekg(start + static_cast<std::streamoff>(reader.position()));
+  if (form.is_eof()) return form;
   // read has no compilation pass of its own (unlike code, which goes
   // through the compiler's quote/quasiquote handling), so without this
   // a [...]/{...} in the input would come back as the inert
@@ -5084,6 +5157,17 @@ void VM::init_primitives() {
     return Value::from_char(static_cast<char>(c));
   }, 0, 1));
 
+  // R7RS: the next line, without its line ending ("\n" or "\r\n"), or
+  // the eof object if the port has nothing left.
+  def_global("read-line", heap.make_subr("read-line", [](VM &vm, uint32_t argc, Value *args) -> Value {
+    std::istream *is = resolve_in(vm, argc, args, 0);
+    if (is->peek() == std::char_traits<char>::eof()) return Value::eof_obj();
+    std::string line;
+    std::getline(*is, line);
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    return vm.heap.make_string(line);
+  }, 0, 1));
+
   def_global("peek-char", heap.make_subr("peek-char", [](VM &vm, uint32_t argc, Value *args) -> Value {
     std::istream *is = resolve_in(vm, argc, args, 0);
     int c = is->peek();
@@ -6861,6 +6945,73 @@ void VM::init_primitives() {
 
   // Sweep any temporary artifacts from bootstrap evaluation
   collect_garbage();
+}
+
+bool vxs_run_top_level(VM &vm, ObjClosure *closure, Value &result, std::string &err) {
+  result = Value::unspecified();
+  try {
+    Fiber fiber(__FILE__, __LINE__);
+    // Pinned for as long as this scope holds it: the loop below drives
+    // the scheduler while `fiber` is Suspended, and nothing else roots
+    // it then.
+    VM::FiberPin pin(vm, fiber);
+    fiber.push(Value::from_ptr(closure));
+    size_t frame_slots = std::max<size_t>(1, closure->max_locals);
+    fiber.stack.resize(frame_slots, Value::unspecified());
+    fiber.frames.push_back({closure, closure->chunk->code.data(), 0});
+
+    // UNBOUNDED: a top-level script that never terminates is the
+    // program's bug, same as in any interpreter — not the VM's to cap.
+    VM::StepResult res = vm.step_fiber(fiber);
+
+    // A top-level form can suspend: on (yield), or on (touch) of a
+    // future that has not settled yet. Drive the scheduler and resume,
+    // which is the native embedder's counterpart to what
+    // requestAnimationFrame does in the browser. Without this the form
+    // is silently abandoned mid-expression and evaluates to nothing.
+    while (res == VM::StepResult::Yielded &&
+           fiber.state == Fiber::State::Suspended) {
+      vm.step_all_active_fibers();
+      // Blocked on a future that nothing left can settle: no fiber is
+      // computing it and none is running to start. Report it rather
+      // than spinning forever — a hang here is indistinguishable from
+      // a slow program, and this is neither.
+      if (Heap::is_future(fiber.awaited) && vm.active_fibers.empty()) {
+        ObjFuture *awaited = fiber.awaited.as_ptr<ObjFuture>();
+        // `external` is the difference between a deadlock and a slow
+        // GPU: both look like "not completed, no fiber". Only the first
+        // is a bug. (A native host has no event loop to settle an
+        // external future, so one here really is terminal — but say so
+        // in those terms rather than calling it a deadlock.)
+        if (!awaited->is_completed && !awaited->fiber && awaited->external) {
+          err = "[VM Error] touch: awaiting an external future, but this "
+                "host has no event loop to settle it";
+          return false;
+        }
+        if (!awaited->is_completed && !awaited->fiber) {
+          err = "[VM Error] touch: awaiting a future that nothing "
+                "can complete (deadlock)";
+          return false;
+        }
+      }
+      res = vm.step_fiber(fiber);
+    }
+
+    if (res == VM::StepResult::Error || fiber.state == Fiber::State::Error) {
+      err = fiber.error_message.empty() ? "[VM Error] Execution error" : fiber.error_message;
+      return false;
+    }
+    result = fiber.result;
+    return true;
+  } catch (const RaiseEscape &e) {
+    // Already formatted (format_raised_value): "[Scheme Error] ..." for an
+    // error object, "uncaught exception: ..." for any other raised value.
+    err = e.what();
+    return false;
+  } catch (const std::exception &e) {
+    err = std::string("[Error] ") + e.what();
+    return false;
+  }
 }
 
 } // namespace vxs
