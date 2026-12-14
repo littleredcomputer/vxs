@@ -27,7 +27,7 @@
 
 (assert-equal "xor above 2^31 stays unsigned" 2147483649 (u32-xor 2147483648 1))
 (assert-equal "shift into the top bit" 2147483648 (u32-shl 1 31))
-(assert-equal "-1 is 0xFFFFFFFF" 4294967295 (u32 -1))
+(assert-equal "-1 is 0xFFFFFFFF" 4294967295u (u32-wrap -1))
 (assert-equal "and of two large values" 4294967294 (u32-and 4294967294 4294967295))
 (assert-equal "add wraps at 2^32" 0 (u32+ 4294967295 1))
 (assert-equal "add wraps past" 4 (u32+ 4294967295 5))

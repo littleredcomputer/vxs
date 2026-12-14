@@ -24,6 +24,10 @@
 ;; macOS's libm and emscripten's differ in the last place on a few percent
 ;; of arguments (tan on about 40%), so they would not agree, and the
 ;; comparison here is exact. Each host keeps its own libm (decided).
+;; The machine numbers (u32, i32, f32) have productions of their own,
+;; their f32 literals drawn from every bit pattern there is, and a few
+;; forms that mix types on purpose, which every back end must refuse
+;; alike.
 ;; A quoted char may be any byte, which write and read agree on, but a
 ;; string stays printable ASCII: the wasm host takes a program as a C
 ;; string, which a NUL would end.
@@ -70,10 +74,31 @@
 (define symbol-literals '(a b foo x1 lambda if + - ... <=? ->x a.b set!))
 (define keyword-literals '(:a :b :key :x1))
 
+;; Machine numbers: a u32 or i32 from an integer leaning to the edges of
+;; 32 bits, an f32 from any bit pattern (subnormals, infinities and NaN
+;; included) or rounded from a flonum.
+(define u32-bits (integer-between 0 4294967295))
+(define f32-bits-view (bytes-view (make-bytes 4) :u32))
+(define f32-float-view (bytes-view (view-bytes f32-bits-view) :f32))
+(define (f32-of-bits b)
+  (view-set! f32-bits-view 0 b)
+  (f32 (view-ref f32-float-view 0)))
+(define-gen (machine-literals t)
+  (case t
+    ((u32) (u32-wrap (at :bits u32-bits)))
+    ((i32) (i32-wrap (at :bits u32-bits)))
+    (else (if (= 0 (at :from (weighted 1 1)))
+              (f32 (at :flonum flonum))
+              (f32-of-bits (at :bits u32-bits))))))
+(define-gen (machine-numbers)
+  (at :number (machine-literals (pick '(u32 i32 f32) :type))))
+(define machine-number (machine-numbers))
+
 ;; A datum, for quote: the constants AOT has to rebuild.
 (define-gen (datums depth)
-  (case (at :family (weighted 4 2 2 2 1 1 1 2 1 1 1))
+  (case (at :family (weighted 4 2 2 2 1 1 1 2 1 1 1 1))
     ((0) (at :number number))
+    ((11) (at :machine machine-number))
     ((1) (at :string string-literal))
     ((2) (at :char any-char))
     ((3) (pick symbol-literals :symbol))
@@ -127,7 +152,7 @@
                (lambda (env d) `(if ,(sub :test 'bool env d) ,(sub :then t env d) ,(sub :else t env d))))
    (production 2 #f always
                (lambda (env d)
-                 (let* ((u (pick '(num int bool str) :bind-type))
+                 (let* ((u (pick '(num int bool str u32 f32) :bind-type))
                         (v (fresh "x" env)))
                    `(let ((,v ,(sub :init u env d))) ,(sub :body t (cons (cons v u) env) d)))))
    (production 1 #f always
@@ -160,6 +185,10 @@
     (operation 1 '(rationalize) 2 'num)
     (production 1 #f always (lambda (env d) `(string->number (number->string ,(sub :n 'num env d)))))
     (production 1 #f always (lambda (env d) `(apply ,(pick '(+ * max) :op) (list ,(sub :a 'num env d) ,(sub :b 'num env d)))))
+    (production 2 #f always
+                (lambda (env d)
+                  (let ((t (pick '(u32 i32 f32) :from)))
+                    `(,(pick '(f64 exact inexact) :op) ,(sub :x t env d)))))
     ;; A loop: n steps of an accumulator, with the step's own variables.
     (production 1 #f always
                 (lambda (env d)
@@ -208,6 +237,13 @@
     (operation 3 '(exact? inexact? integer? rational? real? nan? zero? positive? negative?
                    exact-integer? finite? infinite?) 1 'num)
     (operation 1 '(even? odd?) 1 'int)
+    (production 3 #f always
+                (lambda (env d)
+                  (let ((t (pick '(u32 i32 f32) :type)))
+                    `(,(pick '(< <= = >= > eqv?) :op) ,(sub :a t env d) ,(sub :b t env d)))))
+    (production 1 #f always
+                (lambda (env d)
+                  `(,(pick '(nan? zero? negative? integer? exact? finite? f32? u32?) :op) ,(sub :x 'f32 env d))))
     (operation 2 '(eqv? equal?) 2 'num)
     (operation 1 '(equal?) 2 'data)
     (operation 1 '(not) 1 'bool)
@@ -223,6 +259,10 @@
     (production 1 #f always
                 (lambda (env d) `(number->string ,(sub :n 'int env d) ,(pick '(10 2 8 16) :radix))))
     (operation 2 '(string-append) 2 'str)
+    (production 1 #f always
+                (lambda (env d) `(number->string ,(sub :n (pick '(u32 i32 f32) :type) env d))))
+    (production 1 #f always
+                (lambda (env d) `(number->string ,(sub :n 'u32 env d) ,(pick '(10 2 8 16) :radix))))
     (production 1 #f always (lambda (env d) `(symbol->string ',(pick symbol-literals :symbol)))))
    (control 'str)))
 
@@ -241,8 +281,57 @@
                           (list ,(sub :a 'num env d) ,(sub :b 'num env d)))))))
    (control 'data)))
 
+;; u32 and i32: wrapping arithmetic, truncating division, the bitwise
+;; family, and the ways in and out. i32 is u32's productions at i32.
+(define (machine-int-productions t)
+  (append
+   (list
+    (production 4 #t always (lambda (env d) (at :value (machine-literals t))))
+    (variable t)
+    (operation 5 '(+ - * min max) 2 t)
+    (operation 1 '(+ *) 3 t)
+    (operation 2 '(quotient remainder modulo /) 2 t)
+    (operation 2 '(bitwise-and bitwise-or bitwise-xor) 2 t)
+    (operation 1 '(bitwise-not abs square -) 1 t)
+    (production 1 #f always
+                (lambda (env d) `(arithmetic-shift ,(sub :n t env d) ,(at :shift (integer-in -31 31)))))
+    (production 2 #f always
+                (lambda (env d) `(,(if (eq? t 'u32) 'u32-wrap 'i32-wrap) ,(sub :n 'int env d))))
+    ;; (u32 x) and (i32 x) across the machine types, in range but for the
+    ;; most negative i32, whose abs is itself.
+    (production 1 #f always
+                (lambda (env d)
+                  (if (eq? t 'u32)
+                      `(u32 (abs (i32-wrap ,(sub :x 'int env d))))
+                      `(i32 (quotient (u32-wrap ,(sub :x 'int env d)) 2u)))))
+    ;; On purpose, a type that does not mix: every back end must refuse it
+    ;; alike.
+    (production 1 #f always (lambda (env d) `(+ ,(sub :a t env d) ,(sub :b 'int env d)))))
+   (control t)))
+
+;; f32: + - * / rounded to f32, the functions that are correctly rounded
+;; on every host, and (f32 x) from any number. No transcendentals: each
+;; host keeps its own libm.
+(define f32-productions
+  (append
+   (list
+    (production 4 #t always (lambda (env d) (at :value (machine-literals 'f32))))
+    (variable 'f32)
+    (operation 6 '(+ - * / min max) 2 'f32)
+    (operation 1 '(+ *) 3 'f32)
+    (operation 3 '(- / abs floor ceiling round truncate sqrt square) 1 'f32)
+    (production 2 #f always
+                (lambda (env d) `(f32 ,(sub :x (pick '(num int u32 i32) :from) env d)))))
+   (control 'f32)))
+
+(define u32-productions (machine-int-productions 'u32))
+(define i32-productions (machine-int-productions 'i32))
+
 (define (productions t)
   (case t
+    ((u32) u32-productions)
+    ((i32) i32-productions)
+    ((f32) f32-productions)
     ((num) num-productions)
     ((int) int-productions)
     ((bool) bool-productions)
@@ -250,8 +339,8 @@
     ((data) data-productions)))
 
 ;; Any type: numbers most often, since the tower is what changes most.
-(define types '(num int bool str data))
-(define (any-type) (list-ref types (at :type (weighted 4 2 2 1 2))))
+(define types '(num int bool str data u32 i32 f32))
+(define (any-type) (list-ref types (at :type (weighted 4 2 2 1 2 1 1 2))))
 
 (define-gen (expr t env depth)
   (let* ((t (if (eq? t 'any) (any-type) t))

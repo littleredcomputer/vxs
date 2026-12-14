@@ -17,8 +17,8 @@ namespace vxs {
 // Double:   Any 64-bit IEEE-754 float where (bits & QNAN_MASK) != QNAN_MASK
 //
 // Tags (Upper 16 bits = 0xFFF8..0xFFFF) — the 3 tag bits available above the
-// quiet-NaN boundary, so there is no room for a 9th top-level tag. 0xFFFC is
-// the one still unassigned. Infrequently-tested scalars (CHAR, UNSPECIFIED, EOF)
+// quiet-NaN boundary, so there is no room for a 9th top-level tag, and all
+// eight are taken. Infrequently-tested scalars (CHAR, UNSPECIFIED, EOF)
 // share TAG_SMALL and are disambiguated by a sub-tag in bits 32-39, leaving
 // NIL/FALSE/TRUE as single-comparison top-level tags for the fast path.
 //
@@ -26,6 +26,7 @@ namespace vxs {
 // 0xFFF9: FALSE        (#f)
 // 0xFFFA: TRUE         (#t)
 // 0xFFFB: SMALL        (sub-tag in bits 32-39: CHAR/UNSPECIFIED/EOF; payload in bits 0-31)
+// 0xFFFC: MACHINE      (sub-tag in bits 32-39: U32/I32/F32; the 32-bit value in bits 0-31)
 // 0xFFFD: SYMBOL       (lower 32 bits = uint32_t symbol ID)
 // 0xFFFE: FIXNUM       (lower 48 bits = a signed integer, two's complement)
 // 0xFFFF: POINTER      (lower 48 bits = heap Cell* address)
@@ -64,6 +65,17 @@ struct Value {
   static constexpr uint64_t SMALL_CHAR = 0x0000000000000000ULL;
   static constexpr uint64_t SMALL_UNDEF = 0x0000000100000000ULL;
   static constexpr uint64_t SMALL_EOF = 0x0000000200000000ULL;
+
+  // Machine numbers: the scalar types of the GPU targets, u32, i32 and f32,
+  // each an unboxed 32-bit value. They are numbers of their own, not
+  // members of the exact/inexact tower: arithmetic stays within one type
+  // (wrapping for u32 and i32, rounding to f32 for f32), and mixing types
+  // is an error. Every typed-array element type has its scalar type here
+  // (f64's is the flonum).
+  static constexpr uint64_t TAG_MACHINE = 0xFFFC000000000000ULL;
+  static constexpr uint64_t MACHINE_U32 = 0x0000000000000000ULL;
+  static constexpr uint64_t MACHINE_I32 = 0x0000000100000000ULL;
+  static constexpr uint64_t MACHINE_F32 = 0x0000000200000000ULL;
 
   // Constructors
   constexpr Value() : raw(TAG_SMALL | SMALL_UNDEF) {}
@@ -131,6 +143,22 @@ struct Value {
     return Value(TAG_SMALL | SMALL_CHAR | static_cast<uint64_t>(static_cast<uint8_t>(c)));
   }
 
+  // Machine numbers
+  static constexpr inline Value from_u32(uint32_t x) {
+    return Value(TAG_MACHINE | MACHINE_U32 | x);
+  }
+  static constexpr inline Value from_i32(int32_t x) {
+    return Value(TAG_MACHINE | MACHINE_I32 | static_cast<uint32_t>(x));
+  }
+  // Every f32 NaN becomes the one canonical NaN, as every flonum NaN does,
+  // so that eqv? and hashing, which compare bits, treat NaNs alike.
+  static inline Value from_f32(float f) {
+    uint32_t bits;
+    std::memcpy(&bits, &f, sizeof(bits));
+    if (std::isnan(f)) bits = 0x7FC00000u;
+    return Value(TAG_MACHINE | MACHINE_F32 | bits);
+  }
+
   // Booleans
   static constexpr inline Value from_bool(bool b) {
     return b ? Value(TAG_TRUE) : Value(TAG_FALSE);
@@ -157,6 +185,23 @@ struct Value {
   // A fixnum or a flonum. Not "a number": a bignum is a heap object this
   // header cannot see, so primitives ask vxs_is_number() (vx_vm.h).
   inline bool is_immediate_number() const { return is_int() || is_double(); }
+
+  inline bool is_machine() const { return (raw & TAG_MASK) == TAG_MACHINE; }
+  inline bool is_u32() const { return (raw & (TAG_MASK | SMALL_SUBTAG_MASK)) == (TAG_MACHINE | MACHINE_U32); }
+  inline bool is_i32() const { return (raw & (TAG_MASK | SMALL_SUBTAG_MASK)) == (TAG_MACHINE | MACHINE_I32); }
+  inline bool is_f32() const { return (raw & (TAG_MASK | SMALL_SUBTAG_MASK)) == (TAG_MACHINE | MACHINE_F32); }
+  // The sub-tag of a machine number: MACHINE_U32, MACHINE_I32 or MACHINE_F32.
+  inline uint64_t machine_type() const { return raw & SMALL_SUBTAG_MASK; }
+  inline uint32_t machine_bits() const { return static_cast<uint32_t>(raw); }
+  inline uint32_t as_u32() const { assert(is_u32()); return static_cast<uint32_t>(raw); }
+  inline int32_t as_i32() const { assert(is_i32()); return static_cast<int32_t>(static_cast<uint32_t>(raw)); }
+  inline float as_f32() const {
+    assert(is_f32());
+    const uint32_t bits = static_cast<uint32_t>(raw);
+    float f;
+    std::memcpy(&f, &bits, sizeof(f));
+    return f;
+  }
 
   inline bool is_ptr() const { return (raw & TAG_MASK) == TAG_PTR; }
 

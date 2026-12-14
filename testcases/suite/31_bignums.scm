@@ -162,8 +162,8 @@
 (same? "ash right of a negative floors" -3 (ash (- (+ big 1)) -99))
 (same? "ash right past every bit of a negative" -1 (ash (- big) -500))
 (same? "ash by a huge negative count" 0 (ash big (- (expt 2 40))))
-(same? "u32 takes the low 32 bits" 5 (u32 (+ big 5)))
-(same? "u32 of a negative bignum" 0 (u32 (- big)))
+(same? "u32-wrap takes the low 32 bits" 5u (u32-wrap (+ big 5)))
+(same? "u32-wrap of a negative bignum" 0u (u32-wrap (- big)))
 
 ;; --- predicates ----------------------------------------------------------
 (assert-true "number?" (number? big))

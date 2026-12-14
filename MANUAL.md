@@ -2935,6 +2935,75 @@ Guarded in layers 29 and 30, and in layer 34, where Python checks the new
 three; a further 9,000 random cases agreed with it, `rationalize`'s
 against the textbook recursion.
 
+#### ✅ Machine numbers: u32, i32 and f32 — **done**
+
+The scalar types of the GPU targets are numbers of their own, one for
+each typed-array element type (f64's is the flonum). Each is an unboxed
+32-bit value under the last free NaN-box tag. They are written `7u` and
+`1.5f`, as WGSL and C write them, and `-3i32`, as Rust does, or made by
+`(u32 x)`, `(i32 x)` and `(f32 x)`. WGSL's `-3i` is R7RS's imaginary
+number −3i, and R7RS keeps the unsigned `3i` from being a number at all
+(r4rstest checks it), so an i32, the least common of the three, takes
+the long form and leaves `i` to complex numbers. `write`, the REPL and `number->string` keep the suffix, so
+`read` inverts them; `display` drops it.
+
+- **Arithmetic stays within one type.** `+`, `-`, `*` and `/` on u32s or
+  i32s wrap, as WGSL defines them (two's complement for i32):
+  `(+ 4294967295u 1u)` is `0u`. Division truncates toward zero, and
+  dividing by zero is an error, where WGSL returns the dividend: the host
+  flags what the device hides. `quotient`, `remainder`, `modulo`, `abs`,
+  `min`, `max`, `square`, `even?`, `odd?`, the bitwise family and
+  `arithmetic-shift` (by -31 to 31; a right shift is logical for u32,
+  arithmetic for i32) take them too.
+- **f32 computes in f64 and rounds**, which is correctly rounded for
+  `+ - * /` and `sqrt` (53 ≥ 2·24 + 2). `exp`, `log`, `sin` and the rest
+  are the host's f64 function, rounded. f32 prints shortest for a float:
+  `0.1f`, not `0.10000000149011612f`.
+- **Mixing is an error**, for arithmetic and for `=`, `<` and the rest,
+  and it says what to write: `(+ 0u 0)` gives "u32 and exact integer
+  don't mix in (+ 0u 0); write 0u or (u32 0)". `eqv?` and `equal?` stay
+  total and say `#f` across types, as `(eqv? 2 2.0)` does; so a map tells
+  `1u` from `1`. A procedure of the tower (an index, `exact-integer-sqrt`,
+  `lgamma`) refuses a machine number and says how to convert it.
+- **Conversions.** `(u32 x)` and `(i32 x)` take any number whose value,
+  truncated toward zero as WGSL's `u32(x)` does, is in range, and refuse
+  the rest (a GPU saturates). `(u32-wrap n)` and `(i32-wrap n)` take an
+  integer's low 32 bits. `(f32 x)` rounds any number to the nearest f32,
+  once: an exact number goes through the nearest double, and where that
+  double falls exactly between two floats, the exact value decides.
+  `(f64 x)` widens to a flonum. `exact` gives a machine number's exact
+  value; `inexact` of a u32 or i32 is a flonum, of an f32 itself.
+- **Predicates.** They are `number?` and `real?`; a u32 or i32 is
+  `exact?`, `integer?` and `exact-integer?`, an f32 `inexact?`. `u32?`,
+  `i32?` and `f32?` are new.
+
+**They are opt-in.** Nothing in the tower produces one, and a typed view
+reads as the host's number: an `:f32` view gives a flonum, exactly
+widened, so `(f32 (view-ref v i))` recovers the stored value; a `:u32`
+or `:i32` view gives an exact integer. A model reading device results
+computes in f64 on the host with no declarations, which is the oracle;
+lowered, it computes in f32 because the device has nothing else. That is
+decision 8 as amended (`design/numbers-inventory.md` in Emmy): "we don't
+want the user to fight with their own data in device format."
+`view-set!` narrows: any number rounds to f32 in an `:f32` view, and an
+integer view takes an integer in its range. It used to truncate `2.5` to
+`2` and wrap `-1`, without a word.
+
+The u32 helpers (`u32+`, `u32-xor`, `u32-rotl` and the rest) keep working
+on exact integers, the host's spelling of WGSL's wrapping operations on
+what a `:u32` view reads, and take u32 values too. `(u32 x)` used to be
+their wrapping coercion, `(u32 -1)` being `4294967295`; that is
+`(u32-wrap -1)` now, and `(u32 -1)` is an error.
+
+Guarded in layer 36, whose second half comes from Python's integers and
+exact fractions (36_machine_numbers.py): wrapping and division at the
+edges of 32 bits, f32 `+ - * /` and `sqrt` against exact rounding,
+`(f32 q)` at the double-rounding midpoints, and reading decimal text with
+`f` at the midpoints between floats. Its properties check that write and
+read invert each other for every bit pattern. The generated programs of
+`make test-backends` use all three types, so the interpreter, AOT and
+wasm are checked against each other on them.
+
 #### ⚠️ Open: found on short programs typed one line at a time
 
 These turned up when vxs ran short programs that people typed, one line at a time. Each one has a short repro.

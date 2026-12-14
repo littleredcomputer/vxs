@@ -232,6 +232,9 @@ static std::string emit_value_expr(VM &compile_vm, Value v, const std::vector<Ob
     // A bignum literal, rebuilt from its digits when the program starts.
     out << "[&] { Value b; vxs_parse_integer(vm, \"" << vxs_bignum_to_string(vxs_mp(v), 10)
         << "\", 10, b); return b; }()";
+  } else if (v.is_machine()) {
+    // A u32, i32 or f32 by its 64 bits, which is exact for every one.
+    out << "Value(0x" << std::hex << v.raw << std::dec << "ULL)";
   } else if (v.is_bool()) {
     out << (v.as_bool() ? "Value::boolean_true()" : "Value::boolean_false()");
   } else if (v.is_nil()) {

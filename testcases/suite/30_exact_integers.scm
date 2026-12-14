@@ -110,7 +110,7 @@
 (assert-true "ash refuses a fractional count" (fails? (lambda () (ash 1 1.5))))
 
 ;; --- the u32 family: every u32 is now a fixnum ---------------------------
-(same? "u32 of -1 is exact" 4294967295 (u32 -1))
+(same? "u32-wrap of -1 is the u32 4294967295u" 4294967295u (u32-wrap -1))
 (same? "u32+ wraps to an exact result" 4 (u32+ 4294967295 5))
 (assert-true "u32-xor above 2^31 is exact" (exact? (u32-xor 2147483648 1)))
 

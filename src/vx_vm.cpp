@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cerrno>
 #include <charconv>
+#include <cfloat>
 
 namespace vxs {
 
@@ -76,6 +77,13 @@ static std::string format_float(float x) {
 std::string VM::format_value(Value v) const {
   if (v.is_int()) {
     return std::to_string(v.as_int());
+  }
+  // A machine number keeps its suffix, so that read inverts write: 7u,
+  // -3i32, 1.5f, +inf.0f. display drops it.
+  if (v.is_machine()) {
+    if (v.is_u32()) return std::to_string(v.as_u32()) + "u";
+    if (v.is_i32()) return std::to_string(v.as_i32()) + "i32";
+    return format_float(v.as_f32()) + "f";
   }
   if (v.is_double()) {
     return format_double(v.as_double());
@@ -312,6 +320,10 @@ void VM::display_value(Value v, std::ostream &os) const {
     os << v.as_ptr<ObjString>()->view();
   } else if (v.is_char()) {
     os << v.as_char();
+  } else if (v.is_machine()) {
+    // display drops the suffix, extending R7RS's write/display split.
+    const std::string s = format_value(v);
+    os << std::string_view(s).substr(0, s.size() - (v.is_i32() ? 3 : 1));
   } else {
     os << format_value(v);
   }
@@ -1736,7 +1748,7 @@ constexpr int64_t kMaxBignumBits = int64_t{1} << 27;
 // is a number but has no value vxs can hold is an error, with `why`
 // saying so: 1e500 (no double; R7RS's rule for exact constants, 6.2.3,
 // in spirit), 1/0, #e+inf.0, and #e1e100000000 (past kMaxBignumBits).
-NumberSyntax vxs_parse_number(VM &vm, std::string_view text, int radix, Value &out, std::string &why) {
+static NumberSyntax parse_tower_number(VM &vm, std::string_view text, int radix, Value &out, std::string &why) {
   if (text.empty()) return NumberSyntax::None;
   {
     // The common case, a symbol, decided by its first character.
@@ -1887,6 +1899,72 @@ NumberSyntax vxs_parse_number(VM &vm, std::string_view text, int radix, Value &o
   return inexact(std::strtod(copy.c_str(), nullptr));
 }
 
+// The machine numbers' literals: 7u and 1.5f, as WGSL and C write them,
+// and -3i32, as Rust does. WGSL's -3i is R7RS's imaginary number -3i, and
+// R7RS reserves the unsigned 3i by making it no number at all, so an i32
+// takes the long form and leaves i to complex numbers.
+//
+//   u, i32 an integer by the grammar above, any radix prefix (#xffu), in
+//          the type's range: -1u is an error, as 1e500 is
+//   f      a decimal or an integer, radix 10 only, since #x1f is 31; the
+//          nearest f32 to the text, rounded once; +inf.0f and +nan.0f
+//
+// No exactness prefix: the suffix says what the number is. Text the
+// grammar reads as a number is that number first, so in radix 16 "1f" is
+// 31 and "ffu" is 255u.
+NumberSyntax vxs_parse_number(VM &vm, std::string_view text, int radix, Value &out, std::string &why) {
+  const NumberSyntax tower = parse_tower_number(vm, text, radix, out, why);
+  if (tower != NumberSyntax::None || text.size() < 2) return tower;
+  auto lower = [](char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); };
+  const size_t n = text.size();
+  const bool i32 = n > 3 && lower(text[n - 3]) == 'i' && text[n - 2] == '3' && text[n - 1] == '2';
+  const char suffix = i32 ? 'i' : lower(text.back());
+  if (!i32 && suffix != 'u' && suffix != 'f') return NumberSyntax::None;  // 3i is no number
+  const std::string_view body = text.substr(0, n - (i32 ? 3 : 1));
+  size_t digits = 0;  // where the prefixes end
+  while (digits + 1 < body.size() && body[digits] == '#') {
+    const char c = static_cast<char>(std::tolower(static_cast<unsigned char>(body[digits + 1])));
+    if (c == 'e' || c == 'i') return NumberSyntax::None;
+    if (suffix == 'f' && c != 'd') return NumberSyntax::None;
+    digits += 2;
+  }
+  if (body.find('/') != std::string_view::npos) return NumberSyntax::None;
+  if (suffix == 'f' && radix != 10 && digits == 0) return NumberSyntax::None;
+  Value v;
+  std::string body_why;
+  const NumberSyntax b = parse_tower_number(vm, body, suffix == 'f' ? 10 : radix, v, body_why);
+  if (b == NumberSyntax::None) return NumberSyntax::None;
+  if (suffix == 'f') {
+    if (b == NumberSyntax::Unrepresentable) {
+      why = "is beyond the largest f32";
+      return NumberSyntax::Unrepresentable;
+    }
+    float f;
+    if (v.is_double() && !std::isfinite(v.as_double())) {
+      f = static_cast<float>(v.as_double());  // +inf.0f, -inf.0f, +nan.0f
+    } else {
+      const std::string t(body.substr(digits));
+      f = std::strtof(t.c_str(), nullptr);  // the text's nearest float, one rounding
+      if (std::isinf(f)) {
+        why = "is beyond the largest f32";
+        return NumberSyntax::Unrepresentable;
+      }
+    }
+    out = Value::from_f32(f);
+    return NumberSyntax::Number;
+  }
+  if (b == NumberSyntax::Unrepresentable || !vxs_is_exact_integer(v)) return NumberSyntax::None;
+  const bool is_signed = suffix == 'i';
+  if (!v.is_int() || v.as_int() < (is_signed ? INT32_MIN : 0) ||
+      v.as_int() > (is_signed ? INT32_MAX : static_cast<int64_t>(UINT32_MAX))) {
+    why = is_signed ? "is outside the i32 range" : "is outside the u32 range";
+    return NumberSyntax::Unrepresentable;
+  }
+  out = is_signed ? Value::from_i32(static_cast<int32_t>(v.as_int()))
+                  : Value::from_u32(static_cast<uint32_t>(v.as_int()));
+  return NumberSyntax::Number;
+}
+
 // --- eqv? and equal? (R7RS 6.1) -------------------------------------
 // eqv? is true when no program could tell its arguments apart. Every
 // immediate value has exactly one representation (fixnums are canonical,
@@ -1942,6 +2020,13 @@ static bool values_equal(Value a, Value b) {
 // Any flonum makes the result inexact, as R7RS says.
 
 enum class ArithOp { Add, Sub, Mul };
+
+// The machine numbers (u32, i32, f32) have their own arithmetic, defined
+// further down with the rest of their support.
+static Value machine_arith(VM &vm, uint32_t argc, Value *args, char op, const char *who);
+static bool machine_type_of(VM &vm, const char *who, uint32_t argc, Value *args, uint64_t &type);
+static int machine_compare(Value a, Value b);
+static bool any_machine(uint32_t argc, Value *args);
 
 static Value exact_arith(VM &vm, Value a, Value b, ArithOp op) {
   if (a.is_int() && b.is_int()) {
@@ -2016,7 +2101,11 @@ static Value num_fold(VM &vm, uint32_t argc, Value *args, ArithOp op) {
 static Value arith_fold(VM &vm, uint32_t argc, Value *args, ArithOp op, const char *who) {
   bool all_int = true, all_double = true;
   for (uint32_t i = 0; i < argc; ++i) {
-    if (!vxs_is_number(args[i])) return vm.numeric_contract(who, args[i]);
+    if (!vxs_is_number(args[i])) {
+      if (any_machine(argc, args))
+        return machine_arith(vm, argc, args, op == ArithOp::Add ? '+' : op == ArithOp::Sub ? '-' : '*', who);
+      return vm.numeric_contract(who, args[i]);
+    }
     all_int = all_int && args[i].is_int();
     all_double = all_double && args[i].is_double();
   }
@@ -2236,6 +2325,15 @@ static Value compare_chain(VM &vm, const char *who, uint32_t argc, Value *args, 
     double x = args[0].as_immediate_real(), y = args[1].as_immediate_real();
     return Value::from_bool(x == x && y == y && holds(x < y ? -1 : x > y ? 1 : 0));
   }
+  if (any_machine(argc, args)) {
+    uint64_t type;
+    if (!machine_type_of(vm, who, argc, args, type)) return Value::unspecified();
+    for (uint32_t i = 1; i < argc; ++i) {
+      int c = machine_compare(args[i - 1], args[i]);
+      if (c == 2 || !holds(c)) return Value::boolean_false();
+    }
+    return Value::boolean_true();
+  }
   for (uint32_t i = 0; i < argc; ++i)
     if (!vxs_is_number(args[i])) return vm.numeric_contract(who, args[i]);
   for (uint32_t i = 1; i < argc; ++i) {
@@ -2330,11 +2428,279 @@ static Value integer_division(VM &vm, Value *args, const char *who, IntDiv op) {
   return Value::from_double(r);
 }
 
+// --- machine numbers: u32, i32 and f32 -----------------------------
+// The scalar types of the GPU targets (vx_value.h). Arithmetic stays
+// within one type: u32 and i32 wrap, as WGSL defines them (two's
+// complement for i32), and f32 computes in f64 and rounds, which is
+// correctly rounded for + - * / and sqrt (53 >= 2*24 + 2). Mixing two
+// types, or a machine number with an exact number or a flonum, is an
+// error that says what to write instead.
+//
+// They are opt-in: nothing in the tower produces one, and a typed view
+// reads as an exact integer or a flonum. A program meets them only by
+// writing 7u, -3i32 or 1.5f, or by converting with (u32 x), (i32 x) or
+// (f32 x).
+
+static const char *machine_name(uint64_t type) {
+  return type == Value::MACHINE_U32 ? "u32" : type == Value::MACHINE_I32 ? "i32" : "f32";
+}
+
+// What kind of number v is, for a message about two that don't mix.
+static std::string number_kind(Value v) {
+  if (v.is_machine()) return machine_name(v.machine_type());
+  if (vxs_is_exact_integer(v)) return "exact integer";
+  if (Heap::is_ratio(v)) return "exact rational";
+  return "flonum";
+}
+
+// x converted to a u32 (is_signed false) or an i32: its integer value,
+// which must be in the type's range. With truncate, a flonum, an f32 or a
+// ratio is first truncated toward zero, as WGSL's u32(x) and i32(x) do;
+// without it, x must already be an integer. False if x has no such value.
+static bool machine_int_of(Value x, bool is_signed, bool truncate, int64_t &out) {
+  const int64_t lo = is_signed ? INT32_MIN : 0, hi = is_signed ? INT32_MAX : UINT32_MAX;
+  int64_t v;
+  if (x.is_int()) {
+    v = x.as_int();
+  } else if (x.is_u32()) {
+    v = x.as_u32();
+  } else if (x.is_i32()) {
+    v = x.as_i32();
+  } else if (Heap::is_bignum(x)) {
+    return false;  // outside both ranges
+  } else if (Heap::is_ratio(x)) {
+    if (!truncate) return false;  // a ratio is never an integer
+    const ObjRatio *r = x.as_ptr<ObjRatio>();
+    MpTemp q, rem;
+    mp_ok(mp_div(&r->num, &r->den, &q.z, &rem.z));  // truncates toward zero
+    if (mp_count_bits(&q.z) > 40) return false;
+    v = mp_get_i64(&q.z);
+  } else if (x.is_double() || x.is_f32()) {
+    double d = x.is_double() ? x.as_double() : static_cast<double>(x.as_f32());
+    if (!std::isfinite(d)) return false;
+    if (truncate) d = std::trunc(d);
+    else if (d != std::floor(d)) return false;
+    if (d < static_cast<double>(lo) || d > static_cast<double>(hi)) return false;
+    v = static_cast<int64_t>(d);
+  } else {
+    return false;
+  }
+  if (v < lo || v > hi) return false;
+  out = v;
+  return true;
+}
+
+// The f32 nearest x, ties to even, for any number. A u32, an i32 and a
+// flonum convert with one rounding. An exact number goes through the
+// nearest double, and that second rounding is wrong only when the double
+// falls exactly halfway between two floats while x does not: then which
+// side of it x lies on decides.
+static float f32_of(Value x) {
+  if (x.is_f32()) return x.as_f32();
+  if (x.is_u32()) return static_cast<float>(x.as_u32());
+  if (x.is_i32()) return static_cast<float>(x.as_i32());
+  if (x.is_double()) return static_cast<float>(x.as_double());
+  const double d = vxs_as_num(x);
+  const float f = static_cast<float>(d);
+  if (!std::isfinite(d) || static_cast<double>(f) == d) return f;
+  // The floats either side of d, as doubles; past the largest float, the
+  // upper one is 2^128, where rounding to an infinity begins.
+  const double near = std::isinf(f) ? (d > 0 ? FLT_MAX : -FLT_MAX) : static_cast<double>(f);
+  const double far_f = static_cast<double>(std::nextafter(static_cast<float>(near), d > near ? INFINITY : -INFINITY));
+  const double far = std::isinf(far_f) ? std::copysign(std::ldexp(1.0, 128), d) : far_f;
+  const double lo = std::min(near, far), hi = std::max(near, far);
+  if (d - lo != hi - d) return f;  // not a tie, so f is right
+  const int c = num_compare(x, Value::from_double(d));
+  if (c == 0) return f;  // a true tie: the cast took it to even
+  const double pick = c > 0 ? hi : lo;
+  return std::fabs(pick) >= std::ldexp(1.0, 128) ? static_cast<float>(std::copysign(INFINITY, pick))
+                                                  : static_cast<float>(pick);
+}
+
+// x converted exactly to the machine type, or false: a u32 or i32 needs an
+// integer in range, an f32 a value that a float holds without rounding.
+// What the mixing error offers as a literal to write.
+static bool machine_exactly(Value x, uint64_t type, Value &out) {
+  if (x.is_machine()) return false;  // another machine type: the conversion is the advice
+  if (type == Value::MACHINE_F32) {
+    const float f = f32_of(x);
+    if (!std::isfinite(f) || num_compare(x, Value::from_double(f)) != 0) return false;
+    out = Value::from_f32(f);
+    return true;
+  }
+  int64_t v;
+  if (!vxs_is_exact_integer(x) || !machine_int_of(x, type == Value::MACHINE_I32, false, v)) return false;
+  out = type == Value::MACHINE_I32 ? Value::from_i32(static_cast<int32_t>(v)) : Value::from_u32(static_cast<uint32_t>(v));
+  return true;
+}
+
+// The error for arguments that are not all of the machine type `type`:
+// names the first one that isn't, and what to write instead.
+//   +: contract violation, u32 and exact integer don't mix in (+ 0u 0); write 0u or (u32 0)
+static Value machine_mix(VM &vm, const char *who, uint32_t argc, Value *args, uint64_t type) {
+  uint32_t k = 0;
+  while (k < argc && args[k].is_machine() && args[k].machine_type() == type) ++k;
+  const Value bad = args[k];
+  if (!bad.is_machine() && !vxs_is_number(bad)) return vm.numeric_contract(who, bad);
+  std::string call = std::string("(") + who;
+  for (uint32_t i = 0; i < argc; ++i) call += " " + vm.format_value(args[i]);
+  call += ")";
+  std::string fix = "write ";
+  Value lit;
+  if (machine_exactly(bad, type, lit)) fix += vm.format_value(lit) + " or ";
+  fix += std::string("(") + machine_name(type) + " " + vm.format_value(bad) + ")";
+  return vm.contract_violation(who, std::string(machine_name(type)) + " and " + number_kind(bad) +
+                                        " don't mix in " + call + "; " + fix);
+}
+
+// The machine type every argument shares, or false after reporting the
+// mix. The type is the first machine argument's.
+static bool machine_type_of(VM &vm, const char *who, uint32_t argc, Value *args, uint64_t &type) {
+  uint32_t first = 0;
+  while (!args[first].is_machine()) ++first;  // the caller saw one
+  type = args[first].machine_type();
+  for (uint32_t i = 0; i < argc; ++i) {
+    if (!args[i].is_machine() || args[i].machine_type() != type) {
+      machine_mix(vm, who, argc, args, type);
+      return false;
+    }
+  }
+  return true;
+}
+
+static inline Value machine_int(uint64_t type, uint32_t bits) {
+  return type == Value::MACHINE_I32 ? Value::from_i32(static_cast<int32_t>(bits)) : Value::from_u32(bits);
+}
+
+// + - * and / over machine numbers of one type, folded left. (- x) is
+// (- 0 x), and (/ x) is (/ 1 x). Integer division truncates toward zero,
+// and dividing by zero is an error: WGSL returns the dividend there, a
+// value the host refuses to make up. The most negative i32 divided by -1
+// wraps to itself, as WGSL defines it.
+static Value machine_arith(VM &vm, uint32_t argc, Value *args, char op, const char *who) {
+  uint64_t type;
+  if (!machine_type_of(vm, who, argc, args, type)) return Value::unspecified();
+  if (type == Value::MACHINE_F32) {
+    // (- x) negates, so (- 0f) is -0f, where 0 - 0f would be 0f.
+    if (argc == 1 && op == '-') return Value::from_f32(-args[0].as_f32());
+    double acc = argc == 1 ? (op == '/' ? 1.0 : args[0].as_f32()) : args[0].as_f32();
+    for (uint32_t i = argc == 1 && (op == '-' || op == '/') ? 0 : 1; i < argc; ++i) {
+      const double y = args[i].as_f32();
+      acc = static_cast<float>(op == '+' ? acc + y : op == '-' ? acc - y : op == '*' ? acc * y : acc / y);
+    }
+    return Value::from_f32(static_cast<float>(acc));
+  }
+  const bool is_signed = type == Value::MACHINE_I32;
+  uint32_t acc = argc == 1 ? (op == '-' ? 0u : op == '/' ? 1u : args[0].machine_bits()) : args[0].machine_bits();
+  for (uint32_t i = argc == 1 && (op == '-' || op == '/') ? 0 : 1; i < argc; ++i) {
+    const uint32_t y = args[i].machine_bits();
+    switch (op) {
+      case '+': acc += y; break;  // unsigned arithmetic wraps; i32 shares its bits
+      case '-': acc -= y; break;
+      case '*': acc *= y; break;
+      default:
+        if (y == 0) return vm.contract_violation(who, std::string("division of a ") + machine_name(type) + " by zero");
+        if (is_signed) {
+          const int32_t a = static_cast<int32_t>(acc), b = static_cast<int32_t>(y);
+          acc = (a == INT32_MIN && b == -1) ? acc : static_cast<uint32_t>(a / b);
+        } else {
+          acc /= y;
+        }
+    }
+  }
+  return machine_int(type, acc);
+}
+
+// -1, 0 or 1, or 2 if either is a NaN; a and b of one machine type.
+static int machine_compare(Value a, Value b) {
+  if (a.is_f32()) {
+    const float x = a.as_f32(), y = b.as_f32();
+    return x < y ? -1 : x > y ? 1 : x == y ? 0 : 2;
+  }
+  if (a.is_i32()) return (a.as_i32() > b.as_i32()) - (a.as_i32() < b.as_i32());
+  return (a.as_u32() > b.as_u32()) - (a.as_u32() < b.as_u32());
+}
+
+static bool any_machine(uint32_t argc, Value *args) {
+  for (uint32_t i = 0; i < argc; ++i)
+    if (args[i].is_machine()) return true;
+  return false;
+}
+
+// A one-argument real function at an f32: computed in f64 and rounded.
+// Anything else that is not a number of the tower is refused. For the
+// rounding functions (floor and the rest), a u32 or i32 is already whole.
+static Value f32_unary(VM &vm, const char *who, Value x, double (*f)(double), bool ints_whole = false) {
+  if (x.is_f32()) return Value::from_f32(static_cast<float>(f(x.as_f32())));
+  if (ints_whole && x.is_machine()) return x;
+  return vm.numeric_contract(who, x);
+}
+
+// quotient, remainder and modulo for two u32s or two i32s. remainder has
+// the dividend's sign, as WGSL's % does; modulo the divisor's.
+static Value machine_division(VM &vm, Value *args, const char *who, IntDiv op) {
+  uint64_t type;
+  if (!machine_type_of(vm, who, 2, args, type)) return Value::unspecified();
+  if (type == Value::MACHINE_F32)
+    return vm.contract_violation(who, "expected integers, got the f32 " + vm.format_value(args[0]));
+  if (args[1].machine_bits() == 0)
+    return vm.contract_violation(who, std::string("division of a ") + machine_name(type) + " by zero");
+  if (type == Value::MACHINE_U32) {
+    const uint32_t a = args[0].as_u32(), b = args[1].as_u32();
+    return Value::from_u32(op == IntDiv::Quotient ? a / b : a % b);
+  }
+  const int32_t a = args[0].as_i32(), b = args[1].as_i32();
+  if (b == -1) return Value::from_i32(op == IntDiv::Quotient ? static_cast<int32_t>(0u - static_cast<uint32_t>(a)) : 0);
+  if (op == IntDiv::Quotient) return Value::from_i32(a / b);
+  int32_t r = a % b;
+  if (op == IntDiv::Modulo && r != 0 && ((r < 0) != (b < 0))) r += b;
+  return Value::from_i32(r);
+}
+
+// bitwise-and, -ior, -xor and -not over u32s or i32s of one type: the
+// operations on their 32 bits.
+static Value machine_bitwise(VM &vm, uint32_t argc, Value *args, char op, const char *who) {
+  uint64_t type;
+  if (!machine_type_of(vm, who, argc, args, type)) return Value::unspecified();
+  if (type == Value::MACHINE_F32)
+    return vm.contract_violation(who, "expected integers, got the f32 " + vm.format_value(args[0]));
+  uint32_t acc = args[0].machine_bits();
+  if (op == '~') return machine_int(type, ~acc);
+  for (uint32_t i = 1; i < argc; ++i) {
+    const uint32_t y = args[i].machine_bits();
+    acc = op == '&' ? acc & y : op == '|' ? acc | y : acc ^ y;
+  }
+  return machine_int(type, acc);
+}
+
+// (arithmetic-shift n count) for a u32 or i32 n and an exact count with
+// |count| < 32: left shifts wrap, and a right shift is logical for a u32
+// and arithmetic for an i32, as WGSL's >> is. A count of 32 or more is
+// undefined in WGSL, and an error here.
+static Value machine_shift(VM &vm, Value n, Value count) {
+  const char *who = "arithmetic-shift";
+  if (!n.is_u32() && !n.is_i32()) {
+    if (n.is_f32()) return vm.contract_violation(who, "expected an integer, got the f32 " + vm.format_value(n));
+    return vm.contract_violation(who, "the count is a machine number; write it as an exact integer, got " +
+                                          vm.format_value(count));
+  }
+  if (!count.is_int() || count.as_int() <= -32 || count.as_int() >= 32)
+    return vm.contract_violation(who, "a " + std::string(machine_name(n.machine_type())) +
+                                          " shifts by an exact integer between -31 and 31, got " + vm.format_value(count));
+  const int64_t c = count.as_int();
+  const uint32_t bits = n.machine_bits();
+  if (c >= 0) return machine_int(n.machine_type(), bits << c);
+  if (n.is_u32()) return Value::from_u32(bits >> -c);
+  return Value::from_i32(n.as_i32() >> -c);  // C++20: arithmetic
+}
+
 // --- unsigned 32-bit helpers ---------------------------------------
 // Coerce any number to a u32 bit pattern: a negative fixnum is read as
 // two's complement, a flonum is wrapped into [0, 2^32).
 static inline uint32_t to_u32(Value v) {
   if (v.is_int()) return static_cast<uint32_t>(v.as_int());
+  if (v.is_u32() || v.is_i32()) return v.machine_bits();
+  if (v.is_f32()) v = Value::from_double(v.as_f32());
   if (Heap::is_bignum(v)) return mp_get_u32(vxs_mp(v));  // the low 32 bits, two's complement
   double d = vxs_as_num(v);
   double m = std::fmod(d, 4294967296.0);
@@ -2747,6 +3113,7 @@ void VM::init_primitives() {
       return Value::from_double(args[0].as_immediate_real() - args[1].as_immediate_real());
     if (argc == 1) {
       if (vxs_is_exact(args[0])) return exact_negate(vm, args[0]);
+      if (args[0].is_machine()) return machine_arith(vm, argc, args, '-', "-");
       if (!args[0].is_double()) return vm.numeric_contract("-", args[0]);
       return Value::from_double(-args[0].as_double());
     }
@@ -2775,6 +3142,7 @@ void VM::init_primitives() {
   auto subr_div = [](VM &vm, uint32_t argc, Value *args) -> Value {
     if (argc == 2 && args[0].is_double() && args[1].is_double())
       return Value::from_double(args[0].as_double() / args[1].as_double());
+    if (any_machine(argc, args)) return machine_arith(vm, argc, args, '/', "/");
     for (uint32_t i = 0; i < argc; ++i) {
       if (!vxs_is_number(args[i])) return vm.numeric_contract("/", args[i]);
       if ((i > 0 || argc == 1) && vxs_is_exact(args[i]) && vxs_sign(args[i]) == 0)
@@ -2829,7 +3197,7 @@ void VM::init_primitives() {
   // below; a duplicate pair used to be registered here, dead since the
   // later def_global shadowed it.
   auto subr_exp = [](VM &vm, uint32_t, Value *args) -> Value {
-    if (!vxs_is_number(args[0])) return vm.numeric_contract("exp", args[0]);
+    if (!vxs_is_number(args[0])) return f32_unary(vm, "exp", args[0], [](double x) { return std::exp(x); });
     return Value::from_double(std::exp(vxs_as_num(args[0])));
   };
   def_global("exp", heap.make_subr("exp", subr_exp, 1, 1));
@@ -2844,7 +3212,8 @@ void VM::init_primitives() {
   auto subr_floor = [](VM &vm, uint32_t, Value *args) -> Value {
     if (vxs_is_exact_integer(args[0])) return args[0];
     if (Heap::is_ratio(args[0])) return ratio_round(vm, args[0], Rounding::Floor);
-    if (!vxs_is_number(args[0])) return vm.numeric_contract("floor", args[0]);
+    if (!vxs_is_number(args[0]))
+      return f32_unary(vm, "floor", args[0], [](double x) { return std::floor(x); }, true);
     return Value::from_double(std::floor(vxs_as_num(args[0])));
   };
   def_global("floor", heap.make_subr("floor", subr_floor, 1, 1));
@@ -2852,7 +3221,8 @@ void VM::init_primitives() {
   auto subr_ceiling = [](VM &vm, uint32_t, Value *args) -> Value {
     if (vxs_is_exact_integer(args[0])) return args[0];
     if (Heap::is_ratio(args[0])) return ratio_round(vm, args[0], Rounding::Ceiling);
-    if (!vxs_is_number(args[0])) return vm.numeric_contract("ceiling", args[0]);
+    if (!vxs_is_number(args[0]))
+      return f32_unary(vm, "ceiling", args[0], [](double x) { return std::ceil(x); }, true);
     return Value::from_double(std::ceil(vxs_as_num(args[0])));
   };
   def_global("ceiling", heap.make_subr("ceiling", subr_ceiling, 1, 1));
@@ -2860,7 +3230,8 @@ void VM::init_primitives() {
   auto subr_round = [](VM &vm, uint32_t, Value *args) -> Value {
     if (vxs_is_exact_integer(args[0])) return args[0];
     if (Heap::is_ratio(args[0])) return ratio_round(vm, args[0], Rounding::Round);
-    if (!vxs_is_number(args[0])) return vm.numeric_contract("round", args[0]);
+    if (!vxs_is_number(args[0]))
+      return f32_unary(vm, "round", args[0], [](double x) { return std::nearbyint(x); }, true);
     return Value::from_double(std::nearbyint(vxs_as_num(args[0])));
   };
   def_global("round", heap.make_subr("round", subr_round, 1, 1));
@@ -2871,6 +3242,15 @@ void VM::init_primitives() {
   // a word. An infinity or a NaN has no exact value.
   auto subr_inexact_exact = [](VM &vm, uint32_t, Value *args) -> Value {
     if (vxs_is_exact(args[0])) return args[0];
+    // A machine number's exact value: a u32 or an i32 as an exact integer,
+    // an f32 as the exact value of the float.
+    if (args[0].is_u32()) return Value::from_int(args[0].as_u32());
+    if (args[0].is_i32()) return Value::from_int(args[0].as_i32());
+    if (args[0].is_f32()) {
+      if (!std::isfinite(args[0].as_f32()))
+        return vm.contract_violation("exact", "expected a finite number, got " + vm.format_value(args[0]));
+      return vxs_double_to_exact(vm, args[0].as_f32());
+    }
     if (!vxs_is_number(args[0])) return vm.numeric_contract("exact", args[0]);
     double d = args[0].as_double();
     if (!std::isfinite(d))
@@ -2879,7 +3259,12 @@ void VM::init_primitives() {
   };
   def_global("inexact->exact", heap.make_subr("inexact->exact", subr_inexact_exact, 1, 1));
   def_global("exact", heap.make_subr("exact", subr_inexact_exact, 1, 1));
+  // An f32 is inexact already and stays one; a u32 or an i32 becomes the
+  // flonum of its value. (f64 x) is the conversion to a flonum.
   auto subr_exact_inexact = [](VM &vm, uint32_t, Value *args) -> Value {
+    if (args[0].is_f32()) return args[0];
+    if (args[0].is_u32()) return Value::from_double(args[0].as_u32());
+    if (args[0].is_i32()) return Value::from_double(args[0].as_i32());
     if (!vxs_is_number(args[0])) return vm.numeric_contract("inexact", args[0]);
     return Value::from_double(vxs_as_num(args[0]));
   };
@@ -2891,7 +3276,10 @@ void VM::init_primitives() {
     if (args[0].is_int()) return vxs_integer(vm, std::abs(args[0].as_int()));
     if (Heap::is_bignum(args[0]) || Heap::is_ratio(args[0]))
       return vxs_sign(args[0]) < 0 ? exact_negate(vm, args[0]) : args[0];
-    if (!vxs_is_number(args[0])) return vm.numeric_contract("abs", args[0]);
+    // The magnitude of the most negative i32 wraps to itself, as in WGSL.
+    if (args[0].is_i32()) return Value::from_i32(args[0].as_i32() < 0 ? static_cast<int32_t>(0u - args[0].machine_bits()) : args[0].as_i32());
+    if (!vxs_is_number(args[0]))
+      return f32_unary(vm, "abs", args[0], [](double x) { return std::fabs(x); }, true);
     return Value::from_double(std::abs(vxs_as_num(args[0])));
   };
   def_global("abs", heap.make_subr("abs", subr_abs, 1, 1));
@@ -2900,7 +3288,7 @@ void VM::init_primitives() {
   // (sqrt 9/4) is 3/2; any other argument gives a flonum (a NaN for a
   // negative one, since there are no complex numbers).
   auto subr_sqrt = [](VM &vm, uint32_t, Value *args) -> Value {
-    if (!vxs_is_number(args[0])) return vm.numeric_contract("sqrt", args[0]);
+    if (!vxs_is_number(args[0])) return f32_unary(vm, "sqrt", args[0], [](double x) { return std::sqrt(x); });
     if (vxs_is_exact(args[0]) && vxs_sign(args[0]) >= 0) {
       MpTemp nt, dt, rn, rd, sq;
       const mp_int *n, *d;
@@ -2934,6 +3322,16 @@ void VM::init_primitives() {
   // be inexact too, even when the winning value came from an exact
   // argument — (max 3.9 4) is 4.0, not exact 4.
   auto subr_max = [](VM &vm, uint32_t argc, Value *args) -> Value {
+    if (any_machine(argc, args)) {
+      uint64_t type;
+      if (!machine_type_of(vm, "max", argc, args, type)) return Value::unspecified();
+      Value best = args[0];
+      for (uint32_t i = 1; i < argc; ++i) {
+        const int c = machine_compare(args[i], best);
+        if (c != 2 && c > 0) best = args[i];  // a NaN is passed over, as for flonums
+      }
+      return best;
+    }
     for (uint32_t i = 0; i < argc; ++i) {
       if (!vxs_is_number(args[i])) return vm.numeric_contract("max", args[i]);
     }
@@ -2950,6 +3348,16 @@ void VM::init_primitives() {
   def_global("max", heap.make_subr("max", subr_max, 1, UINT32_MAX));
 
   auto subr_min = [](VM &vm, uint32_t argc, Value *args) -> Value {
+    if (any_machine(argc, args)) {
+      uint64_t type;
+      if (!machine_type_of(vm, "min", argc, args, type)) return Value::unspecified();
+      Value best = args[0];
+      for (uint32_t i = 1; i < argc; ++i) {
+        const int c = machine_compare(args[i], best);
+        if (c != 2 && c < 0) best = args[i];
+      }
+      return best;
+    }
     for (uint32_t i = 0; i < argc; ++i) {
       if (!vxs_is_number(args[i])) return vm.numeric_contract("min", args[i]);
     }
@@ -3012,12 +3420,19 @@ void VM::init_primitives() {
   };
   def_global("lcm", heap.make_subr("lcm", subr_lcm, 0, UINT32_MAX));
 
-  def_global("sin", heap.make_subr("sin", [](VM &vm, uint32_t, Value *args) -> Value { if (!vxs_is_number(args[0])) return vm.numeric_contract("sin", args[0]); return Value::from_double(std::sin(vxs_as_num(args[0]))); }, 1, 1));
-  def_global("cos", heap.make_subr("cos", [](VM &vm, uint32_t, Value *args) -> Value { if (!vxs_is_number(args[0])) return vm.numeric_contract("cos", args[0]); return Value::from_double(std::cos(vxs_as_num(args[0]))); }, 1, 1));
-  def_global("tan", heap.make_subr("tan", [](VM &vm, uint32_t, Value *args) -> Value { if (!vxs_is_number(args[0])) return vm.numeric_contract("tan", args[0]); return Value::from_double(std::tan(vxs_as_num(args[0]))); }, 1, 1));
-  def_global("asin", heap.make_subr("asin", [](VM &vm, uint32_t, Value *args) -> Value { if (!vxs_is_number(args[0])) return vm.numeric_contract("asin", args[0]); return Value::from_double(std::asin(vxs_as_num(args[0]))); }, 1, 1));
-  def_global("acos", heap.make_subr("acos", [](VM &vm, uint32_t, Value *args) -> Value { if (!vxs_is_number(args[0])) return vm.numeric_contract("acos", args[0]); return Value::from_double(std::acos(vxs_as_num(args[0]))); }, 1, 1));
+  def_global("sin", heap.make_subr("sin", [](VM &vm, uint32_t, Value *args) -> Value { if (!vxs_is_number(args[0])) return f32_unary(vm, "sin", args[0], [](double x) { return std::sin(x); }); return Value::from_double(std::sin(vxs_as_num(args[0]))); }, 1, 1));
+  def_global("cos", heap.make_subr("cos", [](VM &vm, uint32_t, Value *args) -> Value { if (!vxs_is_number(args[0])) return f32_unary(vm, "cos", args[0], [](double x) { return std::cos(x); }); return Value::from_double(std::cos(vxs_as_num(args[0]))); }, 1, 1));
+  def_global("tan", heap.make_subr("tan", [](VM &vm, uint32_t, Value *args) -> Value { if (!vxs_is_number(args[0])) return f32_unary(vm, "tan", args[0], [](double x) { return std::tan(x); }); return Value::from_double(std::tan(vxs_as_num(args[0]))); }, 1, 1));
+  def_global("asin", heap.make_subr("asin", [](VM &vm, uint32_t, Value *args) -> Value { if (!vxs_is_number(args[0])) return f32_unary(vm, "asin", args[0], [](double x) { return std::asin(x); }); return Value::from_double(std::asin(vxs_as_num(args[0]))); }, 1, 1));
+  def_global("acos", heap.make_subr("acos", [](VM &vm, uint32_t, Value *args) -> Value { if (!vxs_is_number(args[0])) return f32_unary(vm, "acos", args[0], [](double x) { return std::acos(x); }); return Value::from_double(std::acos(vxs_as_num(args[0]))); }, 1, 1));
   def_global("atan", heap.make_subr("atan", [](VM &vm, uint32_t argc, Value *args) -> Value {
+    if (any_machine(argc, args)) {
+      uint64_t type;
+      if (!machine_type_of(vm, "atan", argc, args, type)) return Value::unspecified();
+      if (type != Value::MACHINE_F32) return vm.numeric_contract("atan", args[0]);
+      const double y = args[0].as_f32();
+      return Value::from_f32(static_cast<float>(argc == 1 ? std::atan(y) : std::atan2(y, args[1].as_f32())));
+    }
     for (uint32_t i = 0; i < argc; ++i) {
       if (!vxs_is_number(args[i])) return vm.numeric_contract("atan", args[i]);
     }
@@ -3026,6 +3441,14 @@ void VM::init_primitives() {
   }, 1, 2));
   // It used to be a flonum always, so (expt 2 10) was 1024.0.
   def_global("expt", heap.make_subr("expt", [](VM &vm, uint32_t, Value *args) -> Value {
+    // Two f32s: pow in f64, rounded. Machine integers have no expt.
+    if (any_machine(2, args)) {
+      uint64_t type;
+      if (!machine_type_of(vm, "expt", 2, args, type)) return Value::unspecified();
+      if (type != Value::MACHINE_F32) return vm.numeric_contract("expt", args[0]);
+      return Value::from_f32(static_cast<float>(std::pow(static_cast<double>(args[0].as_f32()),
+                                                          static_cast<double>(args[1].as_f32()))));
+    }
     if (!vxs_is_number(args[0])) return vm.numeric_contract("expt", args[0]);
     if (!vxs_is_number(args[1])) return vm.numeric_contract("expt", args[1]);
     // R7RS: an exact base to an exact integer power is exact: (expt 2 10)
@@ -3072,7 +3495,7 @@ void VM::init_primitives() {
   }, 2, 2));
   // The log of a bignum past the double range is still finite.
   def_global("log", heap.make_subr("log", [](VM &vm, uint32_t, Value *args) -> Value {
-    if (!vxs_is_number(args[0])) return vm.numeric_contract("log", args[0]);
+    if (!vxs_is_number(args[0])) return f32_unary(vm, "log", args[0], [](double x) { return std::log(x); });
     if (vxs_is_exact(args[0]) && vxs_sign(args[0]) > 0 && !args[0].is_int()) {
       // A bignum, or a ratio as log num - log den: (log 1/2^2000) is
       // finite, where its double is 0.
@@ -3084,8 +3507,8 @@ void VM::init_primitives() {
     return Value::from_double(std::log(vxs_as_num(args[0])));
   }, 1, 1));
   // log(1+x) and exp(x)-1 without the cancellation near zero: (log1p (- p)) is log(1-p) for a tiny p.
-  def_global("log1p", heap.make_subr("log1p", [](VM &vm, uint32_t, Value *args) -> Value { if (!vxs_is_number(args[0])) return vm.numeric_contract("log1p", args[0]); return Value::from_double(std::log1p(vxs_as_num(args[0]))); }, 1, 1));
-  def_global("expm1", heap.make_subr("expm1", [](VM &vm, uint32_t, Value *args) -> Value { if (!vxs_is_number(args[0])) return vm.numeric_contract("expm1", args[0]); return Value::from_double(std::expm1(vxs_as_num(args[0]))); }, 1, 1));
+  def_global("log1p", heap.make_subr("log1p", [](VM &vm, uint32_t, Value *args) -> Value { if (!vxs_is_number(args[0])) return f32_unary(vm, "log1p", args[0], [](double x) { return std::log1p(x); }); return Value::from_double(std::log1p(vxs_as_num(args[0]))); }, 1, 1));
+  def_global("expm1", heap.make_subr("expm1", [](VM &vm, uint32_t, Value *args) -> Value { if (!vxs_is_number(args[0])) return f32_unary(vm, "expm1", args[0], [](double x) { return std::expm1(x); }); return Value::from_double(std::expm1(vxs_as_num(args[0]))); }, 1, 1));
 
   // Cons / List
   auto subr_cons = [](VM &vm, uint32_t, Value *args) -> Value {
@@ -3547,44 +3970,103 @@ void VM::init_primitives() {
     return Value::from_bool(args[0].is_bool());
   }, 1, 1));
 
+  // The machine numbers are numbers, and real, and say what they are: a
+  // u32 or an i32 is an exact integer, an f32 inexact. They still don't
+  // mix with the tower: exact? says what a number is, not what it adds to.
   def_global("number?", heap.make_subr("number?", [](VM &, uint32_t, Value *args) -> Value {
-    return Value::from_bool(vxs_is_number(args[0]));
+    return Value::from_bool(vxs_is_number(args[0]) || args[0].is_machine());
   }, 1, 1));
 
   def_global("complex?", heap.make_subr("complex?", [](VM &, uint32_t, Value *args) -> Value {
-    return Value::from_bool(vxs_is_number(args[0]));
+    return Value::from_bool(vxs_is_number(args[0]) || args[0].is_machine());
   }, 1, 1));
 
   def_global("rational?", heap.make_subr("rational?", [](VM &, uint32_t, Value *args) -> Value {
     // R7RS: an infinity or a NaN is real but not rational.
     if (args[0].is_double()) return Value::from_bool(std::isfinite(args[0].as_double()));
-    return Value::from_bool(vxs_is_exact(args[0]));
+    if (args[0].is_f32()) return Value::from_bool(std::isfinite(args[0].as_f32()));
+    return Value::from_bool(vxs_is_exact(args[0]) || args[0].is_machine());
   }, 1, 1));
 
   def_global("real?", heap.make_subr("real?", [](VM &, uint32_t, Value *args) -> Value {
-    return Value::from_bool(vxs_is_number(args[0]));
+    return Value::from_bool(vxs_is_number(args[0]) || args[0].is_machine());
   }, 1, 1));
 
   def_global("integer?", heap.make_subr("integer?", [](VM &, uint32_t, Value *args) -> Value {
-    if (vxs_is_exact_integer(args[0])) return Value::boolean_true();
-    if (args[0].is_double()) {
-      double d = args[0].as_double();
+    if (vxs_is_exact_integer(args[0]) || args[0].is_u32() || args[0].is_i32()) return Value::boolean_true();
+    if (args[0].is_double() || args[0].is_f32()) {
+      double d = args[0].is_double() ? args[0].as_double() : args[0].as_f32();
       return Value::from_bool(!std::isnan(d) && !std::isinf(d) && std::floor(d) == d);
     }
     return Value::boolean_false();
   }, 1, 1));
 
   def_global("exact?", heap.make_subr("exact?", [](VM &, uint32_t, Value *args) -> Value {
-    return Value::from_bool(vxs_is_exact(args[0]));
+    return Value::from_bool(vxs_is_exact(args[0]) || args[0].is_u32() || args[0].is_i32());
   }, 1, 1));
 
   def_global("inexact?", heap.make_subr("inexact?", [](VM &, uint32_t, Value *args) -> Value {
-    return Value::from_bool(args[0].is_double());
+    return Value::from_bool(args[0].is_double() || args[0].is_f32());
   }, 1, 1));
 
-  // R7RS: a fixnum or a bignum; a ratio is exact but not an integer.
+  // R7RS: a fixnum or a bignum; a ratio is exact but not an integer. So is
+  // a u32 or an i32, by the same definition.
   def_global("exact-integer?", heap.make_subr("exact-integer?", [](VM &, uint32_t, Value *args) -> Value {
-    return Value::from_bool(vxs_is_exact_integer(args[0]));
+    return Value::from_bool(vxs_is_exact_integer(args[0]) || args[0].is_u32() || args[0].is_i32());
+  }, 1, 1));
+
+  def_global("u32?", heap.make_subr("u32?", [](VM &, uint32_t, Value *args) -> Value {
+    return Value::from_bool(args[0].is_u32());
+  }, 1, 1));
+  def_global("i32?", heap.make_subr("i32?", [](VM &, uint32_t, Value *args) -> Value {
+    return Value::from_bool(args[0].is_i32());
+  }, 1, 1));
+  def_global("f32?", heap.make_subr("f32?", [](VM &, uint32_t, Value *args) -> Value {
+    return Value::from_bool(args[0].is_f32());
+  }, 1, 1));
+
+  // Conversions into the machine types. (u32 x) and (i32 x) take any real
+  // whose value, truncated toward zero as WGSL's u32(x) does, is in the
+  // type's range, and refuse the rest: a GPU saturates, and the host
+  // flags what the device would hide. (u32-wrap n) and (i32-wrap n) take
+  // an integer's low 32 bits instead, the two's complement view, as a hash
+  // or an RNG wants. (f32 x) rounds any real to the nearest f32.
+  def_global("u32", heap.make_subr("u32", [](VM &vm, uint32_t, Value *args) -> Value {
+    if (!vxs_is_number(args[0]) && !args[0].is_machine()) return vm.numeric_contract("u32", args[0]);
+    int64_t v;
+    if (!machine_int_of(args[0], false, true, v))
+      return vm.contract_violation("u32", vm.format_value(args[0]) + " is outside the u32 range; (u32-wrap n) takes the low 32 bits of an integer");
+    return Value::from_u32(static_cast<uint32_t>(v));
+  }, 1, 1));
+  def_global("i32", heap.make_subr("i32", [](VM &vm, uint32_t, Value *args) -> Value {
+    if (!vxs_is_number(args[0]) && !args[0].is_machine()) return vm.numeric_contract("i32", args[0]);
+    int64_t v;
+    if (!machine_int_of(args[0], true, true, v))
+      return vm.contract_violation("i32", vm.format_value(args[0]) + " is outside the i32 range; (i32-wrap n) takes the low 32 bits of an integer");
+    return Value::from_i32(static_cast<int32_t>(v));
+  }, 1, 1));
+  def_global("f32", heap.make_subr("f32", [](VM &vm, uint32_t, Value *args) -> Value {
+    if (!vxs_is_number(args[0]) && !args[0].is_machine()) return vm.numeric_contract("f32", args[0]);
+    return Value::from_f32(f32_of(args[0]));
+  }, 1, 1));
+  // (f64 x): any real as a flonum. Widening an f32, a u32 or an i32 is
+  // exact; an exact number rounds to the nearest double.
+  def_global("f64", heap.make_subr("f64", [](VM &vm, uint32_t, Value *args) -> Value {
+    if (args[0].is_f32()) return Value::from_double(args[0].as_f32());
+    if (args[0].is_u32()) return Value::from_double(args[0].as_u32());
+    if (args[0].is_i32()) return Value::from_double(args[0].as_i32());
+    if (!vxs_is_number(args[0])) return vm.numeric_contract("f64", args[0]);
+    return Value::from_double(vxs_as_num(args[0]));
+  }, 1, 1));
+  def_global("u32-wrap", heap.make_subr("u32-wrap", [](VM &vm, uint32_t, Value *args) -> Value {
+    if (!vxs_is_exact_integer(args[0]) && !args[0].is_u32() && !args[0].is_i32())
+      return vm.contract_violation("u32-wrap", "expected an integer, got " + vm.format_value(args[0]));
+    return Value::from_u32(to_u32(args[0]));
+  }, 1, 1));
+  def_global("i32-wrap", heap.make_subr("i32-wrap", [](VM &vm, uint32_t, Value *args) -> Value {
+    if (!vxs_is_exact_integer(args[0]) && !args[0].is_u32() && !args[0].is_i32())
+      return vm.contract_violation("i32-wrap", "expected an integer, got " + vm.format_value(args[0]));
+    return Value::from_i32(static_cast<int32_t>(to_u32(args[0])));
   }, 1, 1));
 
   // R7RS: s and k - s^2, for s the largest integer whose square is at
@@ -3701,19 +4183,26 @@ void VM::init_primitives() {
   }, 1, 1));
 
   def_global("nan?", heap.make_subr("nan?", [](VM &, uint32_t, Value *args) -> Value {
+    if (args[0].is_f32()) return Value::from_bool(std::isnan(args[0].as_f32()));
     return Value::from_bool(args[0].is_double() && std::isnan(args[0].as_double()));
   }, 1, 1));
 
   def_global("infinite?", heap.make_subr("infinite?", [](VM &, uint32_t, Value *args) -> Value {
+    if (args[0].is_f32()) return Value::from_bool(std::isinf(args[0].as_f32()));
     return Value::from_bool(args[0].is_double() && std::isinf(args[0].as_double()));
   }, 1, 1));
 
   def_global("finite?", heap.make_subr("finite?", [](VM &, uint32_t, Value *args) -> Value {
-    if (vxs_is_exact(args[0])) return Value::boolean_true();
+    if (vxs_is_exact(args[0]) || args[0].is_u32() || args[0].is_i32()) return Value::boolean_true();
+    if (args[0].is_f32()) return Value::from_bool(std::isfinite(args[0].as_f32()));
     return Value::from_bool(args[0].is_double() && std::isfinite(args[0].as_double()));
   }, 1, 1));
 
   def_global("square", heap.make_subr("square", [](VM &vm, uint32_t, Value *args) -> Value {
+    if (args[0].is_machine()) {
+      Value both[2] = {args[0], args[0]};
+      return machine_arith(vm, 2, both, '*', "square");
+    }
     if (!vxs_is_number(args[0])) return vm.numeric_contract("square", args[0]);
     // exact_arith checks the int64 product, which a 48-bit fixnum squared
     // can pass, and goes to a bignum if it does.
@@ -4168,7 +4657,7 @@ void VM::init_primitives() {
   // host is the oracle everywhere else here; no reason to invert that for
   // the one function where the device has to approximate.
   def_global("lgamma", heap.make_subr("lgamma", [](VM &vm, uint32_t, Value *args) -> Value {
-    if (!vxs_is_number(args[0])) vm.raise_contract("lgamma: expected a number");
+    if (!vxs_is_number(args[0])) vm.raise_contract("lgamma: contract violation, expected a number, got " + vm.format_value(args[0]) + vm.machine_advice(args[0]));
     return Value::from_double(std::lgamma(vxs_as_num(args[0])));
   }, 1, 1));
 
@@ -4404,17 +4893,17 @@ void VM::init_primitives() {
   // 22 asserts the two agree.
 
   def_global("erfc", heap.make_subr("erfc", [](VM &vm, uint32_t, Value *args) -> Value {
-    if (!vxs_is_number(args[0])) vm.raise_contract("erfc: expected a number");
+    if (!vxs_is_number(args[0])) vm.raise_contract("erfc: contract violation, expected a number, got " + vm.format_value(args[0]) + vm.machine_advice(args[0]));
     return Value::from_double(vxs_erfc(vxs_as_num(args[0])));
   }, 1, 1));
 
   def_global("inv-erfc", heap.make_subr("inv-erfc", [](VM &vm, uint32_t, Value *args) -> Value {
-    if (!vxs_is_number(args[0])) vm.raise_contract("inv-erfc: expected a number");
+    if (!vxs_is_number(args[0])) vm.raise_contract("inv-erfc: contract violation, expected a number, got " + vm.format_value(args[0]) + vm.machine_advice(args[0]));
     return Value::from_double(vxs_inv_erfc(vxs_as_num(args[0])));
   }, 1, 1));
 
   def_global("inv-erf", heap.make_subr("inv-erf", [](VM &vm, uint32_t, Value *args) -> Value {
-    if (!vxs_is_number(args[0])) vm.raise_contract("inv-erf: expected a number");
+    if (!vxs_is_number(args[0])) vm.raise_contract("inv-erf: contract violation, expected a number, got " + vm.format_value(args[0]) + vm.machine_advice(args[0]));
     return Value::from_double(vxs_inv_erf(vxs_as_num(args[0])));
   }, 1, 1));
 
@@ -5048,19 +5537,37 @@ void VM::init_primitives() {
     }
     // The payload uses raise_contract like this subr's other contracts —
     // one mechanism per subr; the family converges downward together (§6).
-    if (!vxs_is_number(args[2])) {
+    //
+    // Storing narrows to the element type: any number rounds to the
+    // nearest f32 or f64, and an integer element takes an integer in its
+    // range, which it used to truncate and wrap (a cast of an out-of-range
+    // double is undefined behaviour besides). A machine number stores as
+    // its value, so 1.5f into an :f32 view is exact.
+    const Value x = args[2];
+    if (!vxs_is_number(x) && !x.is_machine()) {
       vm.raise_contract("view-set!: contract violation, expected a number, got " +
-                        vm.format_value(args[2]));
+                        vm.format_value(x));
     }
-    double d = vxs_as_num(args[2]);
     uint8_t *p = v->bytes.as_ptr<ObjBytes>()->data.data() +
                  v->offset + static_cast<size_t>(args[1].as_int()) * v->stride;
+    auto integer = [&](bool is_signed, int64_t lo, int64_t hi, const char *type) {
+      int64_t n;
+      if (!machine_int_of(x, is_signed, false, n) || n < lo || n > hi)
+        vm.raise_contract(std::string("view-set!: contract violation, a ") + type +
+                          " view holds integers in [" + std::to_string(lo) + ", " + std::to_string(hi) +
+                          "], got " + vm.format_value(x));
+      return n;
+    };
     switch (v->elem) {
-      case ElemType::U8:  *p = static_cast<uint8_t>(static_cast<int64_t>(d) & 0xFF); break;
-      case ElemType::I32: { int32_t x  = static_cast<int32_t>(d);  std::memcpy(p, &x, 4); break; }
-      case ElemType::U32: { uint32_t x = static_cast<uint32_t>(d); std::memcpy(p, &x, 4); break; }
-      case ElemType::F32: { float x    = static_cast<float>(d);    std::memcpy(p, &x, 4); break; }
-      case ElemType::F64: { double x   = d;                        std::memcpy(p, &x, 8); break; }
+      case ElemType::U8:  *p = static_cast<uint8_t>(integer(false, 0, 255, ":u8")); break;
+      case ElemType::I32: { int32_t n  = static_cast<int32_t>(integer(true, INT32_MIN, INT32_MAX, ":i32")); std::memcpy(p, &n, 4); break; }
+      case ElemType::U32: { uint32_t n = static_cast<uint32_t>(integer(false, 0, UINT32_MAX, ":u32")); std::memcpy(p, &n, 4); break; }
+      case ElemType::F32: { float f    = f32_of(x); std::memcpy(p, &f, 4); break; }
+      case ElemType::F64: {
+        double d = x.is_f32() ? x.as_f32() : x.is_u32() ? x.as_u32() : x.is_i32() ? x.as_i32() : vxs_as_num(x);
+        std::memcpy(p, &d, 8);
+        break;
+      }
     }
     return Value::unspecified();
   }, 3, 3));
@@ -5264,6 +5771,7 @@ void VM::init_primitives() {
 
   // Bitwise arithmetic
   auto subr_logand = [](VM &vm, uint32_t argc, Value *args) -> Value {
+    if (any_machine(argc, args)) return machine_bitwise(vm, argc, args, '&', "bitwise-and");
     bool small = true;
     for (uint32_t i = 0; i < argc; ++i) {
       IntOperand x;
@@ -5287,6 +5795,7 @@ void VM::init_primitives() {
   def_global("bitwise-and", heap.make_subr("bitwise-and", subr_logand, 0, UINT32_MAX));
 
   auto subr_logior = [](VM &vm, uint32_t argc, Value *args) -> Value {
+    if (any_machine(argc, args)) return machine_bitwise(vm, argc, args, '|', "bitwise-ior");
     bool small = true;
     for (uint32_t i = 0; i < argc; ++i) {
       IntOperand x;
@@ -5310,6 +5819,7 @@ void VM::init_primitives() {
   def_global("bitwise-ior", heap.make_subr("bitwise-ior", subr_logior, 0, UINT32_MAX));
 
   auto subr_logxor = [](VM &vm, uint32_t argc, Value *args) -> Value {
+    if (any_machine(argc, args)) return machine_bitwise(vm, argc, args, '^', "bitwise-xor");
     bool small = true;
     for (uint32_t i = 0; i < argc; ++i) {
       IntOperand x;
@@ -5333,6 +5843,7 @@ void VM::init_primitives() {
   def_global("bitwise-xor", heap.make_subr("bitwise-xor", subr_logxor, 0, UINT32_MAX));
 
   auto subr_lognot = [](VM &vm, uint32_t, Value *args) -> Value {
+    if (args[0].is_machine()) return machine_bitwise(vm, 1, args, '~', "bitwise-not");
     IntOperand x;
     if (!integer_operand(vm, args[0], "bitwise-not", x)) return Value::unspecified();
     if (!x.big && std::fabs(x.d) <= 9007199254740992.0) return vxs_integer(vm, ~args[0].as_int());
@@ -5357,17 +5868,15 @@ void VM::init_primitives() {
   //
   // These take any number (negative fixnums are read as two's
   // complement, flonums are wrapped into range) and return an exact
-  // unsigned result, so composing them round-trips. Step 6 of the
-  // numbers work makes u32 a type of its own.
-  def_global("u32", heap.make_subr("u32", [](VM &vm, uint32_t, Value *args) -> Value {
-    if (!vxs_is_number(args[0])) return vm.numeric_contract("u32", args[0]);
-    return from_u32(to_u32(args[0]));
-  }, 1, 1));
+  // unsigned result, so composing them round-trips. They are the host's
+  // spelling of WGSL's wrapping u32 operations on exact integers, which is
+  // what a :u32 view reads as; they take u32 and i32 values too. u32 is
+  // also a type of its own (7u, (u32 x)), whose + - * wrap.
 
   def_global("u32+", heap.make_subr("u32+", [](VM &vm, uint32_t argc, Value *args) -> Value {
     uint32_t r = 0;
     for (uint32_t i = 0; i < argc; ++i) {
-      if (!vxs_is_number(args[i])) return vm.numeric_contract("u32+", args[i]);
+      if (!vxs_is_number(args[i]) && !args[i].is_machine()) return vm.numeric_contract("u32+", args[i]);
       r += to_u32(args[i]);   // wraps, as intended
     }
     return from_u32(r);
@@ -5376,7 +5885,7 @@ void VM::init_primitives() {
   def_global("u32*", heap.make_subr("u32*", [](VM &vm, uint32_t argc, Value *args) -> Value {
     uint32_t r = 1;
     for (uint32_t i = 0; i < argc; ++i) {
-      if (!vxs_is_number(args[i])) return vm.numeric_contract("u32*", args[i]);
+      if (!vxs_is_number(args[i]) && !args[i].is_machine()) return vm.numeric_contract("u32*", args[i]);
       r *= to_u32(args[i]);
     }
     return from_u32(r);
@@ -5385,7 +5894,7 @@ void VM::init_primitives() {
   def_global("u32-xor", heap.make_subr("u32-xor", [](VM &vm, uint32_t argc, Value *args) -> Value {
     uint32_t r = 0;
     for (uint32_t i = 0; i < argc; ++i) {
-      if (!vxs_is_number(args[i])) return vm.numeric_contract("u32-xor", args[i]);
+      if (!vxs_is_number(args[i]) && !args[i].is_machine()) return vm.numeric_contract("u32-xor", args[i]);
       r ^= to_u32(args[i]);
     }
     return from_u32(r);
@@ -5394,7 +5903,7 @@ void VM::init_primitives() {
   def_global("u32-and", heap.make_subr("u32-and", [](VM &vm, uint32_t argc, Value *args) -> Value {
     uint32_t r = 0xFFFFFFFFu;
     for (uint32_t i = 0; i < argc; ++i) {
-      if (!vxs_is_number(args[i])) return vm.numeric_contract("u32-and", args[i]);
+      if (!vxs_is_number(args[i]) && !args[i].is_machine()) return vm.numeric_contract("u32-and", args[i]);
       r &= to_u32(args[i]);
     }
     return from_u32(r);
@@ -5403,29 +5912,29 @@ void VM::init_primitives() {
   def_global("u32-or", heap.make_subr("u32-or", [](VM &vm, uint32_t argc, Value *args) -> Value {
     uint32_t r = 0;
     for (uint32_t i = 0; i < argc; ++i) {
-      if (!vxs_is_number(args[i])) return vm.numeric_contract("u32-or", args[i]);
+      if (!vxs_is_number(args[i]) && !args[i].is_machine()) return vm.numeric_contract("u32-or", args[i]);
       r |= to_u32(args[i]);
     }
     return from_u32(r);
   }, 0, UINT32_MAX));
 
   def_global("u32-not", heap.make_subr("u32-not", [](VM &vm, uint32_t, Value *args) -> Value {
-    if (!vxs_is_number(args[0])) return vm.numeric_contract("u32-not", args[0]);
+    if (!vxs_is_number(args[0]) && !args[0].is_machine()) return vm.numeric_contract("u32-not", args[0]);
     return from_u32(~to_u32(args[0]));
   }, 1, 1));
 
   // Shifts are LOGICAL: no sign to extend, and a shift of 32 or more is
   // zero rather than undefined (C++ would leave that up to the hardware).
   def_global("u32-shl", heap.make_subr("u32-shl", [](VM &vm, uint32_t, Value *args) -> Value {
-    if (!vxs_is_number(args[0])) return vm.numeric_contract("u32-shl", args[0]);
-    if (!vxs_is_number(args[1])) return vm.numeric_contract("u32-shl", args[1]);
+    if (!vxs_is_number(args[0]) && !args[0].is_machine()) return vm.numeric_contract("u32-shl", args[0]);
+    if (!vxs_is_number(args[1]) && !args[1].is_machine()) return vm.numeric_contract("u32-shl", args[1]);
     uint32_t n = to_u32(args[1]);
     return from_u32(n >= 32 ? 0u : (to_u32(args[0]) << n));
   }, 2, 2));
 
   def_global("u32-shr", heap.make_subr("u32-shr", [](VM &vm, uint32_t, Value *args) -> Value {
-    if (!vxs_is_number(args[0])) return vm.numeric_contract("u32-shr", args[0]);
-    if (!vxs_is_number(args[1])) return vm.numeric_contract("u32-shr", args[1]);
+    if (!vxs_is_number(args[0]) && !args[0].is_machine()) return vm.numeric_contract("u32-shr", args[0]);
+    if (!vxs_is_number(args[1]) && !args[1].is_machine()) return vm.numeric_contract("u32-shr", args[1]);
     uint32_t n = to_u32(args[1]);
     return from_u32(n >= 32 ? 0u : (to_u32(args[0]) >> n));
   }, 2, 2));
@@ -5434,8 +5943,8 @@ void VM::init_primitives() {
   // C++ makes easy to write wrongly: x << 32 is undefined behaviour, so
   // the n % 32 == 0 case must be handled rather than assumed.
   def_global("u32-rotl", heap.make_subr("u32-rotl", [](VM &vm, uint32_t, Value *args) -> Value {
-    if (!vxs_is_number(args[0])) return vm.numeric_contract("u32-rotl", args[0]);
-    if (!vxs_is_number(args[1])) return vm.numeric_contract("u32-rotl", args[1]);
+    if (!vxs_is_number(args[0]) && !args[0].is_machine()) return vm.numeric_contract("u32-rotl", args[0]);
+    if (!vxs_is_number(args[1]) && !args[1].is_machine()) return vm.numeric_contract("u32-rotl", args[1]);
     uint32_t x = to_u32(args[0]);
     uint32_t n = to_u32(args[1]) & 31u;
     return from_u32(n == 0 ? x : ((x << n) | (x >> (32 - n))));
@@ -5445,6 +5954,7 @@ void VM::init_primitives() {
   // infinity. It used to truncate to 32 bits, so (ash 1 40) was 0, and it
   // shifted by the raw count, which is undefined behaviour from 64 on.
   auto subr_ash = [](VM &vm, uint32_t, Value *args) -> Value {
+    if (any_machine(2, args)) return machine_shift(vm, args[0], args[1]);
     IntOperand n, count;
     if (!integer_operand(vm, args[0], "arithmetic-shift", n) ||
         !integer_operand(vm, args[1], "arithmetic-shift", count))
@@ -5902,24 +6412,40 @@ void VM::init_primitives() {
   // Standard Scheme Predicates & Numeric Operations
   // ---------------------------------------------------------------------------
   def_global("zero?", heap.make_subr("zero?", [](VM &vm, uint32_t, Value *args) -> Value {
+    if (args[0].is_machine()) {
+      Value zero = args[0].is_f32() ? Value::from_f32(0.0f) : machine_int(args[0].machine_type(), 0);
+      const int c = machine_compare(args[0], zero);
+      return Value::from_bool(c != 2 && c == 0);
+    }
     if (!vxs_is_number(args[0])) return vm.numeric_contract("zero?", args[0]);
     // Exactly: a ratio's double may be 0.0. A NaN is none of the three.
     return Value::from_bool(!(args[0].is_double() && std::isnan(args[0].as_double())) && vxs_sign(args[0]) == 0);
   }, 1, 1));
 
   def_global("positive?", heap.make_subr("positive?", [](VM &vm, uint32_t, Value *args) -> Value {
+    if (args[0].is_machine()) {
+      Value zero = args[0].is_f32() ? Value::from_f32(0.0f) : machine_int(args[0].machine_type(), 0);
+      const int c = machine_compare(args[0], zero);
+      return Value::from_bool(c != 2 && c > 0);
+    }
     if (!vxs_is_number(args[0])) return vm.numeric_contract("positive?", args[0]);
     // Exactly: a ratio's double may be 0.0. A NaN is none of the three.
     return Value::from_bool(!(args[0].is_double() && std::isnan(args[0].as_double())) && vxs_sign(args[0]) > 0);
   }, 1, 1));
 
   def_global("negative?", heap.make_subr("negative?", [](VM &vm, uint32_t, Value *args) -> Value {
+    if (args[0].is_machine()) {
+      Value zero = args[0].is_f32() ? Value::from_f32(0.0f) : machine_int(args[0].machine_type(), 0);
+      const int c = machine_compare(args[0], zero);
+      return Value::from_bool(c != 2 && c < 0);
+    }
     if (!vxs_is_number(args[0])) return vm.numeric_contract("negative?", args[0]);
     // Exactly: a ratio's double may be 0.0. A NaN is none of the three.
     return Value::from_bool(!(args[0].is_double() && std::isnan(args[0].as_double())) && vxs_sign(args[0]) < 0);
   }, 1, 1));
 
   def_global("even?", heap.make_subr("even?", [](VM &vm, uint32_t, Value *args) -> Value {
+    if (args[0].is_u32() || args[0].is_i32()) return Value::from_bool((args[0].machine_bits() & 1u) == 0);
     IntOperand n;
     if (!integer_operand(vm, args[0], "even?", n)) return Value::unspecified();
     if (n.big) return Value::from_bool(mp_iseven(vxs_mp(args[0])));
@@ -5927,6 +6453,7 @@ void VM::init_primitives() {
   }, 1, 1));
 
   def_global("odd?", heap.make_subr("odd?", [](VM &vm, uint32_t, Value *args) -> Value {
+    if (args[0].is_u32() || args[0].is_i32()) return Value::from_bool((args[0].machine_bits() & 1u) != 0);
     IntOperand n;
     if (!integer_operand(vm, args[0], "odd?", n)) return Value::unspecified();
     if (n.big) return Value::from_bool(mp_isodd(vxs_mp(args[0])));
@@ -5934,21 +6461,25 @@ void VM::init_primitives() {
   }, 1, 1));
 
   def_global("quotient", heap.make_subr("quotient", [](VM &vm, uint32_t, Value *args) -> Value {
+    if (any_machine(2, args)) return machine_division(vm, args, "quotient", IntDiv::Quotient);
     return integer_division(vm, args, "quotient", IntDiv::Quotient);
   }, 2, 2));
 
   def_global("remainder", heap.make_subr("remainder", [](VM &vm, uint32_t, Value *args) -> Value {
+    if (any_machine(2, args)) return machine_division(vm, args, "remainder", IntDiv::Remainder);
     return integer_division(vm, args, "remainder", IntDiv::Remainder);
   }, 2, 2));
 
   def_global("modulo", heap.make_subr("modulo", [](VM &vm, uint32_t, Value *args) -> Value {
+    if (any_machine(2, args)) return machine_division(vm, args, "modulo", IntDiv::Modulo);
     return integer_division(vm, args, "modulo", IntDiv::Modulo);
   }, 2, 2));
 
   def_global("truncate", heap.make_subr("truncate", [](VM &vm, uint32_t, Value *args) -> Value {
     if (vxs_is_exact_integer(args[0])) return args[0];
     if (Heap::is_ratio(args[0])) return ratio_round(vm, args[0], Rounding::Truncate);
-    if (!vxs_is_number(args[0])) return vm.numeric_contract("truncate", args[0]);
+    if (!vxs_is_number(args[0]))
+      return f32_unary(vm, "truncate", args[0], [](double x) { return std::trunc(x); }, true);
     return Value::from_double(std::trunc(vxs_as_num(args[0])));
   }, 1, 1));
 
@@ -6010,7 +6541,7 @@ void VM::init_primitives() {
 
   // Strings
   def_global("number->string", heap.make_subr("number->string", [](VM &vm, uint32_t argc, Value *args) -> Value {
-    if (!vxs_is_number(args[0])) return vm.numeric_contract("number->string", args[0]);
+    if (!vxs_is_number(args[0]) && !args[0].is_machine()) return vm.numeric_contract("number->string", args[0]);
     int radix = 10;
     if (argc > 1) {
       // A radix that was not a fixnum in [2, 36] used to be ignored, and
@@ -6022,6 +6553,14 @@ void VM::init_primitives() {
         return Value::unspecified();
       }
       radix = static_cast<int>(r);
+    }
+    // As write writes it, suffix and all; a u32 or an i32 in the radix
+    // asked for, which the reader reads back under a radix prefix: #xffu.
+    if (args[0].is_machine()) {
+      if (radix == 10 || args[0].is_f32()) return vm.heap.make_string(vm.format_value(args[0]));
+      MpTemp z;
+      mp_set_i64(&z.z, args[0].is_u32() ? static_cast<int64_t>(args[0].as_u32()) : args[0].as_i32());
+      return vm.heap.make_string(vxs_bignum_to_string(&z.z, radix) + (args[0].is_u32() ? "u" : "i32"));
     }
     if (Heap::is_bignum(args[0]))
       return vm.heap.make_string(vxs_bignum_to_string(vxs_mp(args[0]), radix));

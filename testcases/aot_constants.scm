@@ -11,6 +11,11 @@
              'sym :kw #\a #\space #\" #\\ "q\"b\\s" "tab\there"))
 (newline)
 
+;; Machine numbers, rebuilt from their 64 bits.
+(write (list 7u 0u 4294967295u -3i32 -2147483648i32 2147483647i32
+             1.5f -0f 1e-45f 3.4028235e38f 0.1f +inf.0f -inf.0f +nan.0f))
+(newline)
+
 ;; Constants the reader cannot write, computed by a macro: a NUL, which
 ;; ended the C++ literal, and bytes outside ASCII.
 (defmacro (odd-string)

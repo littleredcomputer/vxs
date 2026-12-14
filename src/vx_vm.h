@@ -1040,7 +1040,17 @@ public:
   // fall-through turned it into 0.0 — so a typo'd variable gave a
   // plausible number, and (< 'typo x) a plausible boolean.
   inline Value numeric_contract(const char *who, Value got) {
-    return contract_violation(who, "expected a number, got " + format_value(got));
+    return contract_violation(who, "expected a number, got " + format_value(got) + machine_advice(got));
+  }
+
+  // For a machine number (7u, -3i32, 1.5f) that reached a procedure taking
+  // only the exact and inexact numbers: which type it is and how to
+  // convert it, appended to the complaint. Empty for anything else.
+  std::string machine_advice(Value got, bool want_integer = false) const {
+    if (got.is_f32()) return want_integer ? ", an f32; (exact x) converts it" : ", an f32; (f64 x) converts it";
+    if (got.is_u32()) return ", a u32; (exact x) converts it";
+    if (got.is_i32()) return ", an i32; (exact x) converts it";
+    return "";
   }
 
   // How to drop the host-side object a handle names. Installed by the
@@ -1203,6 +1213,9 @@ inline bool vxs_is_bignum(Value v) { return Heap::is_bignum(v); }
 inline bool vxs_is_exact_integer(Value v) { return v.is_int() || Heap::is_bignum(v); }
 // Exact: an exact integer or a ratio. Every number is this or a flonum.
 inline bool vxs_is_exact(Value v) { return v.is_int() || Heap::is_bignum(v) || Heap::is_ratio(v); }
+// A number of the tower: exact or a flonum. The machine numbers (u32, i32,
+// f32) are numbers to number? but not this, so a primitive that reads its
+// arguments through the helpers below refuses them, saying how to convert.
 inline bool vxs_is_number(Value v) { return v.is_immediate_number() || vxs_is_exact(v); }
 inline const mp_int *vxs_mp(Value v) { return &v.as_ptr<ObjBignum>()->z; }
 
@@ -1388,7 +1401,8 @@ inline bool vxs_check_num(VM &vm, Value v, const char *who, NumArg kind,
                                  double &out, std::string &why) {
   if (!vxs_is_number(v)) {
     why = std::string(who) + ": contract violation, expected " +
-          (kind == NumArg::Real ? "a number" : "an integer") + ", got " + vm.format_value(v);
+          (kind == NumArg::Real ? "a number" : "an integer") + ", got " + vm.format_value(v) +
+          vm.machine_advice(v, kind != NumArg::Real);
     return false;
   }
   out = vxs_as_num(v);
