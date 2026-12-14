@@ -457,6 +457,13 @@
 
 (assert-equal "the Scheme half is an ordinary procedure the VM runs"
               17.0 (curve-elem 2.0 3.0 2.0 1.0))
+(assert-equal "an exact argument is computed in f64, as the oracle"
+              17.0 (curve-elem 2 3 2 1))
+(assert-equal "a ratio too, not exactly: the device would round"
+              (+ (* 3.0 (/ 1.0 3) (/ 1.0 3)) 1.0) (curve-elem 1/3 3 0 1))
+(define-dual (dual-half (x :f32)) (* 0.5 x))
+(assert-equal "an f32 argument widens, rather than refusing the body's flonums"
+              3.25 (dual-half 6.5f))
 (assert-equal "the kernel half derived its result type rather than asserting one"
               :f32 (list-ref (wgsl-signature 'curve-elem) 3))
 (assert-equal "and took the underscored name WGSL requires"

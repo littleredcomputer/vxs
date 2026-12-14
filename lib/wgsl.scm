@@ -1240,9 +1240,25 @@
                   (wgsl-forget-declaration! name)))))
    (map-keys wgsl-bodies)))
 
+;; The Scheme half computes an :f32 parameter in f64, whatever it is
+;; handed: the host is the oracle (lib/dist.scm's header), and the device
+;; has nothing wider than f32. So each :f32 argument becomes a flonum on
+;; entry. An exact one would otherwise compute exactly, where the device
+;; rounds: (/ x 3) of an exact x is a ratio on the host and an f32 on the
+;; device. An f32 one (1.5f) would otherwise refuse to mix with the
+;; body's flonum literals. Reading data needs no such step: a view
+;; already reads as flonums. Running the Scheme half in f32 instead, to
+;; reproduce a failure only the device shows, would be a request of its
+;; own (decision 8 in Emmy's design/numbers-inventory.md).
+(define (wgsl-f64-on-entry params body)
+  (let ((f32s (filter (lambda (p) (eq? (cadr p) :f32)) params)))
+    (if (null? f32s)
+        body
+        `(let ,(map (lambda (p) `(,(car p) (f64 ,(car p)))) f32s) ,body))))
+
 (defmacro (define-dual spec body)
   `(begin
-     (define (,(car spec) ,@(map car (cdr spec))) ,body)
+     (define (,(car spec) ,@(map car (cdr spec))) ,(wgsl-f64-on-entry (cdr spec) body))
      (wgsl-define-fn! ',(car spec) ',(cdr spec) ',body)
      (wgsl-put-dual! ',(car spec) ,(car spec))))
 

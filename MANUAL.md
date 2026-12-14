@@ -1773,6 +1773,14 @@ f32 and the VM in f64. That gap is deliberate — see
 the oracle — so a comparison across it is a *measurement*, not a test to
 be tightened until it passes.
 
+So the Scheme half makes sure it *is* the f64 side: each `:f32` argument
+becomes a flonum on entry, whatever it was handed. An exact argument
+would otherwise compute exactly (`(/ x 3)` a ratio, where the device
+rounds), and an f32 one, such as `1.5f`, would refuse to mix with the
+body's flonum literals. Data needs no such step, since a view reads as
+flonums. The conversion is one `f64` call per `:f32` parameter, 10–28%
+of a call to one of the log densities below.
+
 `define-dual` is also how the log densities are defined. There is no
 hand-written `logpdf_*` in `lib/stat.wgsl` any more; adding one would be
 a second copy of something that no longer has a first.
