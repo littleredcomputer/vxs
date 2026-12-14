@@ -26,7 +26,7 @@ namespace vxs {
 // 0xFFF9: FALSE        (#f)
 // 0xFFFA: TRUE         (#t)
 // 0xFFFB: SMALL        (sub-tag in bits 32-39: CHAR/UNSPECIFIED/EOF; payload in bits 0-31)
-// 0xFFFC: MACHINE      (sub-tag in bits 32-39: U32/I32/F32; the 32-bit value in bits 0-31)
+// 0xFFFC: MACHINE      (sub-tag in bits 32-39: U32/I32/F32/M31; the 32-bit value in bits 0-31)
 // 0xFFFD: SYMBOL       (lower 32 bits = uint32_t symbol ID)
 // 0xFFFE: FIXNUM       (lower 48 bits = a signed integer, two's complement)
 // 0xFFFF: POINTER      (lower 48 bits = heap Cell* address)
@@ -76,6 +76,12 @@ struct Value {
   static constexpr uint64_t MACHINE_U32 = 0x0000000000000000ULL;
   static constexpr uint64_t MACHINE_I32 = 0x0000000100000000ULL;
   static constexpr uint64_t MACHINE_F32 = 0x0000000200000000ULL;
+  // An element of the prime field of order p = 2^31 - 1, held as its
+  // representative in [0, p). Not a number of the tower and not a machine
+  // number: it has no order, and mixes with nothing. It shares the tag
+  // because it is a 32-bit value too.
+  static constexpr uint64_t MACHINE_M31 = 0x0000000300000000ULL;
+  static constexpr uint32_t M31_P = 0x7FFFFFFFu;
 
   // Constructors
   constexpr Value() : raw(TAG_SMALL | SMALL_UNDEF) {}
@@ -159,6 +165,12 @@ struct Value {
     return Value(TAG_MACHINE | MACHINE_F32 | bits);
   }
 
+  // r must already be reduced, in [0, p): equal elements are equal bits.
+  static inline Value from_m31(uint32_t r) {
+    assert(r < M31_P && "from_m31() of an unreduced value");
+    return Value(TAG_MACHINE | MACHINE_M31 | r);
+  }
+
   // Booleans
   static constexpr inline Value from_bool(bool b) {
     return b ? Value(TAG_TRUE) : Value(TAG_FALSE);
@@ -186,7 +198,12 @@ struct Value {
   // header cannot see, so primitives ask vxs_is_number() (vx_vm.h).
   inline bool is_immediate_number() const { return is_int() || is_double(); }
 
-  inline bool is_machine() const { return (raw & TAG_MASK) == TAG_MACHINE; }
+  // A value under the machine tag: a machine number or an m31 element.
+  inline bool has_machine_tag() const { return (raw & TAG_MASK) == TAG_MACHINE; }
+  // A machine number: u32, i32 or f32. Not an m31 element.
+  inline bool is_machine() const { return has_machine_tag() && (raw & SMALL_SUBTAG_MASK) != MACHINE_M31; }
+  inline bool is_m31() const { return (raw & (TAG_MASK | SMALL_SUBTAG_MASK)) == (TAG_MACHINE | MACHINE_M31); }
+  inline uint32_t as_m31() const { assert(is_m31()); return static_cast<uint32_t>(raw); }
   inline bool is_u32() const { return (raw & (TAG_MASK | SMALL_SUBTAG_MASK)) == (TAG_MACHINE | MACHINE_U32); }
   inline bool is_i32() const { return (raw & (TAG_MASK | SMALL_SUBTAG_MASK)) == (TAG_MACHINE | MACHINE_I32); }
   inline bool is_f32() const { return (raw & (TAG_MASK | SMALL_SUBTAG_MASK)) == (TAG_MACHINE | MACHINE_F32); }

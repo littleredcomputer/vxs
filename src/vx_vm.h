@@ -1050,6 +1050,7 @@ public:
     if (got.is_f32()) return want_integer ? ", an f32; (exact x) converts it" : ", an f32; (f64 x) converts it";
     if (got.is_u32()) return ", a u32; (exact x) converts it";
     if (got.is_i32()) return ", an i32; (exact x) converts it";
+    if (got.is_m31()) return ", an element of m31; (exact x) gives its representative";
     return "";
   }
 

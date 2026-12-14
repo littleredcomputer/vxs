@@ -80,6 +80,8 @@ std::string VM::format_value(Value v) const {
   }
   // A machine number keeps its suffix, so that read inverts write: 7u,
   // -3i32, 1.5f, +inf.0f. display drops it.
+  // An m31 element has no read syntax yet, so it writes as an object does.
+  if (v.is_m31()) return "#<m31 " + std::to_string(v.as_m31()) + ">";
   if (v.is_machine()) {
     if (v.is_u32()) return std::to_string(v.as_u32()) + "u";
     if (v.is_i32()) return std::to_string(v.as_i32()) + "i32";
@@ -2024,9 +2026,11 @@ enum class ArithOp { Add, Sub, Mul };
 // The machine numbers (u32, i32, f32) have their own arithmetic, defined
 // further down with the rest of their support.
 static Value machine_arith(VM &vm, uint32_t argc, Value *args, char op, const char *who);
-static bool machine_type_of(VM &vm, const char *who, uint32_t argc, Value *args, uint64_t &type);
+static bool machine_type_of(VM &vm, const char *who, uint32_t argc, Value *args, uint64_t &type,
+                            bool m31_ok = false);
 static int machine_compare(Value a, Value b);
 static bool any_machine(uint32_t argc, Value *args);
+static bool any_m31(uint32_t argc, Value *args);
 
 static Value exact_arith(VM &vm, Value a, Value b, ArithOp op) {
   if (a.is_int() && b.is_int()) {
@@ -2102,7 +2106,7 @@ static Value arith_fold(VM &vm, uint32_t argc, Value *args, ArithOp op, const ch
   bool all_int = true, all_double = true;
   for (uint32_t i = 0; i < argc; ++i) {
     if (!vxs_is_number(args[i])) {
-      if (any_machine(argc, args))
+      if (any_machine(argc, args) || any_m31(argc, args))
         return machine_arith(vm, argc, args, op == ArithOp::Add ? '+' : op == ArithOp::Sub ? '-' : '*', who);
       return vm.numeric_contract(who, args[i]);
     }
@@ -2325,6 +2329,17 @@ static Value compare_chain(VM &vm, const char *who, uint32_t argc, Value *args, 
     double x = args[0].as_immediate_real(), y = args[1].as_immediate_real();
     return Value::from_bool(x == x && y == y && holds(x < y ? -1 : x > y ? 1 : 0));
   }
+  // m31 has = and no order.
+  if (any_m31(argc, args)) {
+    if (std::strcmp(who, "=") != 0)
+      return vm.contract_violation(who, "m31 has no order, got " + vm.format_value(args[0]) +
+                                            (argc > 1 ? " and " + vm.format_value(args[1]) : ""));
+    uint64_t type;
+    if (!machine_type_of(vm, who, argc, args, type, true)) return Value::unspecified();
+    for (uint32_t i = 1; i < argc; ++i)
+      if (args[i] != args[0]) return Value::boolean_false();
+    return Value::boolean_true();
+  }
   if (any_machine(argc, args)) {
     uint64_t type;
     if (!machine_type_of(vm, who, argc, args, type)) return Value::unspecified();
@@ -2442,12 +2457,13 @@ static Value integer_division(VM &vm, Value *args, const char *who, IntDiv op) {
 // (f32 x).
 
 static const char *machine_name(uint64_t type) {
-  return type == Value::MACHINE_U32 ? "u32" : type == Value::MACHINE_I32 ? "i32" : "f32";
+  return type == Value::MACHINE_U32 ? "u32" : type == Value::MACHINE_I32 ? "i32"
+       : type == Value::MACHINE_F32 ? "f32" : "m31";
 }
 
 // What kind of number v is, for a message about two that don't mix.
 static std::string number_kind(Value v) {
-  if (v.is_machine()) return machine_name(v.machine_type());
+  if (v.has_machine_tag()) return machine_name(v.machine_type());
   if (vxs_is_exact_integer(v)) return "exact integer";
   if (Heap::is_ratio(v)) return "exact rational";
   return "flonum";
@@ -2521,7 +2537,9 @@ static float f32_of(Value x) {
 // integer in range, an f32 a value that a float holds without rounding.
 // What the mixing error offers as a literal to write.
 static bool machine_exactly(Value x, uint64_t type, Value &out) {
-  if (x.is_machine()) return false;  // another machine type: the conversion is the advice
+  // Another machine type, or an m31 element, which has no literal: the
+  // conversion is the advice.
+  if (x.has_machine_tag() || type == Value::MACHINE_M31) return false;
   if (type == Value::MACHINE_F32) {
     const float f = f32_of(x);
     if (!std::isfinite(f) || num_compare(x, Value::from_double(f)) != 0) return false;
@@ -2539,28 +2557,39 @@ static bool machine_exactly(Value x, uint64_t type, Value &out) {
 //   +: contract violation, u32 and exact integer don't mix in (+ 0u 0); write 0u or (u32 0)
 static Value machine_mix(VM &vm, const char *who, uint32_t argc, Value *args, uint64_t type) {
   uint32_t k = 0;
-  while (k < argc && args[k].is_machine() && args[k].machine_type() == type) ++k;
+  while (k < argc && args[k].has_machine_tag() && args[k].machine_type() == type) ++k;
   const Value bad = args[k];
-  if (!bad.is_machine() && !vxs_is_number(bad)) return vm.numeric_contract(who, bad);
+  if (!bad.has_machine_tag() && !vxs_is_number(bad)) return vm.numeric_contract(who, bad);
   std::string call = std::string("(") + who;
   for (uint32_t i = 0; i < argc; ++i) call += " " + vm.format_value(args[i]);
   call += ")";
-  std::string fix = "write ";
-  Value lit;
-  if (machine_exactly(bad, type, lit)) fix += vm.format_value(lit) + " or ";
-  fix += std::string("(") + machine_name(type) + " " + vm.format_value(bad) + ")";
+  // What to write instead, unless one side is an m31 element, which
+  // converts to nothing else and from nothing but an exact number.
+  std::string fix;
+  if (!bad.is_m31() && (type != Value::MACHINE_M31 || vxs_is_exact(bad))) {
+    fix = "; write ";
+    Value lit;
+    if (machine_exactly(bad, type, lit)) fix += vm.format_value(lit) + " or ";
+    fix += std::string("(") + machine_name(type) + " " + vm.format_value(bad) + ")";
+  }
   return vm.contract_violation(who, std::string(machine_name(type)) + " and " + number_kind(bad) +
-                                        " don't mix in " + call + "; " + fix);
+                                        " don't mix in " + call + fix);
 }
 
 // The machine type every argument shares, or false after reporting the
 // mix. The type is the first machine argument's.
-static bool machine_type_of(VM &vm, const char *who, uint32_t argc, Value *args, uint64_t &type) {
+// An m31 element is refused unless m31_ok: only + - * / and = take one.
+static bool machine_type_of(VM &vm, const char *who, uint32_t argc, Value *args, uint64_t &type,
+                            bool m31_ok) {
   uint32_t first = 0;
-  while (!args[first].is_machine()) ++first;  // the caller saw one
+  while (!args[first].has_machine_tag()) ++first;  // the caller saw one
   type = args[first].machine_type();
+  if (type == Value::MACHINE_M31 && !m31_ok) {
+    vm.numeric_contract(who, args[first]);
+    return false;
+  }
   for (uint32_t i = 0; i < argc; ++i) {
-    if (!args[i].is_machine() || args[i].machine_type() != type) {
+    if (!args[i].has_machine_tag() || args[i].machine_type() != type) {
       machine_mix(vm, who, argc, args, type);
       return false;
     }
@@ -2572,6 +2601,92 @@ static inline Value machine_int(uint64_t type, uint32_t bits) {
   return type == Value::MACHINE_I32 ? Value::from_i32(static_cast<int32_t>(bits)) : Value::from_u32(bits);
 }
 
+// --- m31: the prime field of order p = 2^31 - 1 ----------------------
+// An element is held as its representative in [0, p), so equal elements
+// are equal bits, for eqv? and hashing. Products fit in 64 bits.
+static constexpr uint32_t kM31 = Value::M31_P;
+
+static inline uint32_t m31_add(uint32_t a, uint32_t b) { uint32_t s = a + b; return s >= kM31 ? s - kM31 : s; }
+static inline uint32_t m31_sub(uint32_t a, uint32_t b) { return a >= b ? a - b : a + kM31 - b; }
+static inline uint32_t m31_mul(uint32_t a, uint32_t b) {
+  return static_cast<uint32_t>((static_cast<uint64_t>(a) * b) % kM31);
+}
+// a^e for e >= 0, by squaring.
+static inline uint32_t m31_pow(uint32_t a, uint64_t e) {
+  uint32_t r = 1;
+  while (e) {
+    if (e & 1) r = m31_mul(r, a);
+    a = m31_mul(a, a);
+    e >>= 1;
+  }
+  return r;
+}
+// The inverse of a nonzero a: a^(p-2), by Fermat.
+static inline uint32_t m31_inv(uint32_t a) { return m31_pow(a, kM31 - 2); }
+
+// n mod p, in [0, p), for an exact integer n.
+static uint32_t m31_reduce(Value n) {
+  if (n.is_int()) {
+    const int64_t r = n.as_int() % static_cast<int64_t>(kM31);
+    return static_cast<uint32_t>(r < 0 ? r + kM31 : r);
+  }
+  MpTemp p, r;
+  mp_set_u32(&p.z, kM31);
+  mp_ok(mp_mod(vxs_mp(n), &p.z, &r.z));  // non-negative for a positive modulus
+  return static_cast<uint32_t>(mp_get_u32(&r.z));
+}
+
+// The class of x in m31, if it has one: an exact integer, a u32 or an i32
+// reduces mod p; a ratio n/d is n times the inverse of d, which exists
+// unless p divides d. False, with why, otherwise.
+static bool m31_of(Value x, uint32_t &out, std::string &why) {
+  if (x.is_m31()) { out = x.as_m31(); return true; }
+  if (x.is_u32()) { out = x.as_u32() % kM31; return true; }
+  if (x.is_i32()) { out = m31_reduce(Value::from_int(x.as_i32())); return true; }
+  if (vxs_is_exact_integer(x)) { out = m31_reduce(x); return true; }
+  if (Heap::is_ratio(x)) {
+    const ObjRatio *r = x.as_ptr<ObjRatio>();
+    MpTemp p, n, d;
+    mp_set_u32(&p.z, kM31);
+    mp_ok(mp_mod(&r->num, &p.z, &n.z));
+    mp_ok(mp_mod(&r->den, &p.z, &d.z));
+    const uint32_t dn = static_cast<uint32_t>(mp_get_u32(&d.z));
+    if (dn == 0) {
+      why = "its denominator is a multiple of p = 2^31 - 1, so it has no class in m31";
+      return false;
+    }
+    out = m31_mul(static_cast<uint32_t>(mp_get_u32(&n.z)), m31_inv(dn));
+    return true;
+  }
+  why = "expected an exact number, got a " + number_kind(x);
+  return false;
+}
+
+// + - * and / over m31 elements, folded left. (- x) is the additive
+// inverse and (/ x) the multiplicative one; dividing by 0 is an error.
+static Value m31_arith(VM &vm, uint32_t argc, Value *args, char op, const char *who) {
+  const bool unary_inverse = argc == 1 && (op == '-' || op == '/');
+  uint32_t acc = unary_inverse ? (op == '-' ? 0u : 1u) : args[0].as_m31();
+  for (uint32_t i = unary_inverse ? 0 : 1; i < argc; ++i) {
+    const uint32_t y = args[i].as_m31();
+    switch (op) {
+      case '+': acc = m31_add(acc, y); break;
+      case '-': acc = m31_sub(acc, y); break;
+      case '*': acc = m31_mul(acc, y); break;
+      default:
+        if (y == 0) return vm.contract_violation(who, "division by zero in m31");
+        acc = m31_mul(acc, m31_inv(y));
+    }
+  }
+  return Value::from_m31(acc);
+}
+
+static bool any_m31(uint32_t argc, Value *args) {
+  for (uint32_t i = 0; i < argc; ++i)
+    if (args[i].is_m31()) return true;
+  return false;
+}
+
 // + - * and / over machine numbers of one type, folded left. (- x) is
 // (- 0 x), and (/ x) is (/ 1 x). Integer division truncates toward zero,
 // and dividing by zero is an error: WGSL returns the dividend there, a
@@ -2579,7 +2694,8 @@ static inline Value machine_int(uint64_t type, uint32_t bits) {
 // wraps to itself, as WGSL defines it.
 static Value machine_arith(VM &vm, uint32_t argc, Value *args, char op, const char *who) {
   uint64_t type;
-  if (!machine_type_of(vm, who, argc, args, type)) return Value::unspecified();
+  if (!machine_type_of(vm, who, argc, args, type, true)) return Value::unspecified();
+  if (type == Value::MACHINE_M31) return m31_arith(vm, argc, args, op, who);
   if (type == Value::MACHINE_F32) {
     // (- x) negates, so (- 0f) is -0f, where 0 - 0f would be 0f.
     if (argc == 1 && op == '-') return Value::from_f32(-args[0].as_f32());
@@ -3113,7 +3229,7 @@ void VM::init_primitives() {
       return Value::from_double(args[0].as_immediate_real() - args[1].as_immediate_real());
     if (argc == 1) {
       if (vxs_is_exact(args[0])) return exact_negate(vm, args[0]);
-      if (args[0].is_machine()) return machine_arith(vm, argc, args, '-', "-");
+      if (args[0].has_machine_tag()) return machine_arith(vm, argc, args, '-', "-");
       if (!args[0].is_double()) return vm.numeric_contract("-", args[0]);
       return Value::from_double(-args[0].as_double());
     }
@@ -3142,7 +3258,7 @@ void VM::init_primitives() {
   auto subr_div = [](VM &vm, uint32_t argc, Value *args) -> Value {
     if (argc == 2 && args[0].is_double() && args[1].is_double())
       return Value::from_double(args[0].as_double() / args[1].as_double());
-    if (any_machine(argc, args)) return machine_arith(vm, argc, args, '/', "/");
+    if (any_machine(argc, args) || any_m31(argc, args)) return machine_arith(vm, argc, args, '/', "/");
     for (uint32_t i = 0; i < argc; ++i) {
       if (!vxs_is_number(args[i])) return vm.numeric_contract("/", args[i]);
       if ((i > 0 || argc == 1) && vxs_is_exact(args[i]) && vxs_sign(args[i]) == 0)
@@ -3246,6 +3362,7 @@ void VM::init_primitives() {
     // an f32 as the exact value of the float.
     if (args[0].is_u32()) return Value::from_int(args[0].as_u32());
     if (args[0].is_i32()) return Value::from_int(args[0].as_i32());
+    if (args[0].is_m31()) return Value::from_int(args[0].as_m31());  // the representative, in [0, p)
     if (args[0].is_f32()) {
       if (!std::isfinite(args[0].as_f32()))
         return vm.contract_violation("exact", "expected a finite number, got " + vm.format_value(args[0]));
@@ -3441,6 +3558,23 @@ void VM::init_primitives() {
   }, 1, 2));
   // It used to be a flonum always, so (expt 2 10) was 1024.0.
   def_global("expt", heap.make_subr("expt", [](VM &vm, uint32_t, Value *args) -> Value {
+    // An m31 element to an exact integer power: by squaring, the exponent
+    // reduced mod p - 1 (Fermat), a negative one through the inverse.
+    if (args[0].is_m31() && vxs_is_exact_integer(args[1])) {
+      const uint32_t a = args[0].as_m31();
+      const int sign = vxs_sign(args[1]);
+      if (a == 0) {
+        if (sign < 0) return vm.contract_violation("expt", "0 in m31 to a negative power");
+        return Value::from_m31(sign == 0 ? 1 : 0);
+      }
+      MpTemp t, pm1, e;
+      mp_set_u32(&pm1.z, kM31 - 1);
+      mp_ok(mp_mod(vxs_as_mp(args[1], t), &pm1.z, &e.z));  // in [0, p-1): a^(p-1) = 1
+      return Value::from_m31(m31_pow(a, mp_get_u32(&e.z)));
+    }
+    if (args[0].is_m31() || args[1].is_m31())
+      return vm.contract_violation("expt", "an m31 element takes an exact integer power, got " +
+                                               vm.format_value(args[0]) + " and " + vm.format_value(args[1]));
     // Two f32s: pow in f64, rounded. Machine integers have no expt.
     if (any_machine(2, args)) {
       uint64_t type;
@@ -4024,6 +4158,22 @@ void VM::init_primitives() {
   def_global("f32?", heap.make_subr("f32?", [](VM &, uint32_t, Value *args) -> Value {
     return Value::from_bool(args[0].is_f32());
   }, 1, 1));
+  def_global("m31?", heap.make_subr("m31?", [](VM &, uint32_t, Value *args) -> Value {
+    return Value::from_bool(args[0].is_m31());
+  }, 1, 1));
+
+  // (m31 x): the class of x in the field of order p = 2^31 - 1. An element
+  // is a class, so any member names it: (m31 -1) is p - 1, and a ratio n/d
+  // is n times the inverse of d, if p does not divide d.
+  def_global("m31", heap.make_subr("m31", [](VM &vm, uint32_t, Value *args) -> Value {
+    uint32_t r;
+    std::string why;
+    if (!m31_of(args[0], r, why)) {
+      if (!vxs_is_number(args[0]) && !args[0].is_machine()) return vm.numeric_contract("m31", args[0]);
+      return vm.contract_violation("m31", vm.format_value(args[0]) + ": " + why);
+    }
+    return Value::from_m31(r);
+  }, 1, 1));
 
   // Conversions into the machine types. (u32 x) and (i32 x) take any real
   // whose value, truncated toward zero as WGSL's u32(x) does, is in the
@@ -4199,7 +4349,7 @@ void VM::init_primitives() {
   }, 1, 1));
 
   def_global("square", heap.make_subr("square", [](VM &vm, uint32_t, Value *args) -> Value {
-    if (args[0].is_machine()) {
+    if (args[0].has_machine_tag()) {
       Value both[2] = {args[0], args[0]};
       return machine_arith(vm, 2, both, '*', "square");
     }
@@ -6412,6 +6562,7 @@ void VM::init_primitives() {
   // Standard Scheme Predicates & Numeric Operations
   // ---------------------------------------------------------------------------
   def_global("zero?", heap.make_subr("zero?", [](VM &vm, uint32_t, Value *args) -> Value {
+    if (args[0].is_m31()) return Value::from_bool(args[0].as_m31() == 0);
     if (args[0].is_machine()) {
       Value zero = args[0].is_f32() ? Value::from_f32(0.0f) : machine_int(args[0].machine_type(), 0);
       const int c = machine_compare(args[0], zero);

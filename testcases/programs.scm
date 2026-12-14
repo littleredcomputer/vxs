@@ -24,6 +24,8 @@
 ;; macOS's libm and emscripten's differ in the last place on a few percent
 ;; of arguments (tan on about 40%), so they would not agree, and the
 ;; comparison here is exact. Each host keeps its own libm (decided).
+;; m31 elements have productions too, made by (m31 n), since an element
+;; has no read syntax to quote.
 ;; The machine numbers (u32, i32, f32) have productions of their own,
 ;; their f32 literals drawn from every bit pattern there is, and a few
 ;; forms that mix types on purpose, which every back end must refuse
@@ -152,7 +154,7 @@
                (lambda (env d) `(if ,(sub :test 'bool env d) ,(sub :then t env d) ,(sub :else t env d))))
    (production 2 #f always
                (lambda (env d)
-                 (let* ((u (pick '(num int bool str u32 f32) :bind-type))
+                 (let* ((u (pick '(num int bool str u32 f32 m31) :bind-type))
                         (v (fresh "x" env)))
                    `(let ((,v ,(sub :init u env d))) ,(sub :body t (cons (cons v u) env) d)))))
    (production 1 #f always
@@ -216,6 +218,7 @@
     (production 1 #f always
                 (lambda (env d) `(exact (,(pick '(floor ceiling round truncate) :op) ,(sub :x 'num env d)))))
     (production 1 #f always (lambda (env d) `(numerator (/ ,(sub :a 'int env d) ,(sub :b 'int env d)))))
+    (production 1 #f always (lambda (env d) `(exact ,(sub :x 'm31 env d))))
     (production 1 #f always (lambda (env d) `(string-length ,(sub :s 'str env d))))
     (production 1 #f always
                 (lambda (env d)
@@ -244,6 +247,8 @@
     (production 1 #f always
                 (lambda (env d)
                   `(,(pick '(nan? zero? negative? integer? exact? finite? f32? u32?) :op) ,(sub :x 'f32 env d))))
+    (production 1 #f always (lambda (env d) `(= ,(sub :a 'm31 env d) ,(sub :b 'm31 env d))))
+    (production 1 #f always (lambda (env d) `(,(pick '(zero? m31? number?) :op) ,(sub :x 'm31 env d))))
     (operation 2 '(eqv? equal?) 2 'num)
     (operation 1 '(equal?) 2 'data)
     (operation 1 '(not) 1 'bool)
@@ -324,6 +329,22 @@
                 (lambda (env d) `(f32 ,(sub :x (pick '(num int u32 i32) :from) env d)))))
    (control 'f32)))
 
+;; m31: the field's + - * /, powers of any size, and the class of an
+;; integer or of a ratio.
+(define m31-productions
+  (append
+   (list
+    (production 4 #t always (lambda (env d) `(m31 ,(at :value integer))))
+    (variable 'm31)
+    (operation 6 '(+ - *) 2 'm31)
+    (operation 1 '(+ *) 3 'm31)
+    (operation 2 '(/) 2 'm31)
+    (operation 2 '(- / square) 1 'm31)
+    (production 1 #f always (lambda (env d) `(expt ,(sub :base 'm31 env d) ,(sub :power 'int env d))))
+    (production 2 #f always (lambda (env d) `(m31 ,(sub :n 'int env d))))
+    (production 1 #f always (lambda (env d) `(m31 (/ ,(sub :n 'int env d) ,(sub :d 'int env d))))))
+   (control 'm31)))
+
 (define u32-productions (machine-int-productions 'u32))
 (define i32-productions (machine-int-productions 'i32))
 
@@ -332,6 +353,7 @@
     ((u32) u32-productions)
     ((i32) i32-productions)
     ((f32) f32-productions)
+    ((m31) m31-productions)
     ((num) num-productions)
     ((int) int-productions)
     ((bool) bool-productions)
@@ -339,8 +361,8 @@
     ((data) data-productions)))
 
 ;; Any type: numbers most often, since the tower is what changes most.
-(define types '(num int bool str data u32 i32 f32))
-(define (any-type) (list-ref types (at :type (weighted 4 2 2 1 2 1 1 2))))
+(define types '(num int bool str data u32 i32 f32 m31))
+(define (any-type) (list-ref types (at :type (weighted 4 2 2 1 2 1 1 2 1))))
 
 (define-gen (expr t env depth)
   (let* ((t (if (eq? t 'any) (any-type) t))

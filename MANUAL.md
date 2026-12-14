@@ -3004,6 +3004,37 @@ read invert each other for every bit pattern. The generated programs of
 `make test-backends` use all three types, so the interpreter, AOT and
 wasm are checked against each other on them.
 
+#### ✅ m31, the prime field of order 2^31 − 1 — **done**
+
+An element of the field of order p = 2^31 − 1 is a type of its own,
+held unboxed as its representative in [0, p), under the same tag as the
+machine numbers. It is what a modular zero test or a modular GCD
+computes in, and it fits a GPU's 32-bit integers.
+
+- `(m31 x)` names the class of `x`. Any member will do: `(m31 -1)` is
+  p − 1, a bignum reduces, and a ratio n/d is n times the inverse of d,
+  so `(* (m31 3) (m31 1/3))` is 1. A ratio whose denominator p divides
+  has no class, and is refused. So are a flonum and an f32.
+- `+`, `-`, `*` and `/` are the field's. `(- x)` and `(/ x)` are the
+  inverses, and dividing by zero is an error. `(expt x n)` takes an exact
+  integer of any size or sign (reduced mod p − 1, by Fermat). `square`
+  and `zero?` take one too.
+- `=`, `eqv?` and `equal?` compare classes, and an element is a map key
+  by class. There is no order, so `<` and `max` refuse one, as do the
+  procedures of the tower (`sqrt`, `quotient`, an index); they say that
+  `(exact x)` gives the representative.
+- It mixes with nothing: `(+ (m31 5) 1)` gives "m31 and exact integer
+  don't mix in (+ #<m31 5> 1); write (m31 1)". It is not `number?`: a
+  field element is not in the tower. `m31?` is new.
+- There is no read syntax yet, so `write` and `display` show `#<m31 5>`.
+  When one is chosen, the printed form will change with it.
+
+Guarded in layer 37: by hand, by nine properties (the field laws,
+the exponent laws over powers of any size and sign, Fermat), and by
+vectors from Python's integers (37_m31.py), with exponents up to 200 bits
+and ratios whose parts reach 90 bits. The generated programs of `make test-backends` make
+and combine elements, so the interpreter, AOT and wasm agree on them.
+
 #### ⚠️ Open: found on short programs typed one line at a time
 
 These turned up when vxs ran short programs that people typed, one line at a time. Each one has a short repro.

@@ -16,6 +16,11 @@
              1.5f -0f 1e-45f 3.4028235e38f 0.1f +inf.0f -inf.0f +nan.0f))
 (newline)
 
+;; An m31 element has no read syntax, so a macro makes the constant.
+(defmacro (an-m31) (m31 -1))
+(write (list (an-m31) (* (an-m31) (an-m31))))
+(newline)
+
 ;; Constants the reader cannot write, computed by a macro: a NUL, which
 ;; ended the C++ literal, and bytes outside ASCII.
 (defmacro (odd-string)
