@@ -314,6 +314,13 @@ struct Fiber {
   Value out_port = Value::unspecified();
   Value in_port = Value::unspecified();
 
+  // The parameter bindings in force (R7RS parameterize): an immutable
+  // alist of (key . value), innermost first, so a child captures its
+  // parent's by sharing the pointer and nothing it does is seen outside.
+  // Captured at spawn like the ports, and unspecified in the same sense:
+  // no binding of the fiber's own, use the VM's.
+  Value params = Value::unspecified();
+
   // Set when `generator` created this fiber, so code inside can ask
   // whether it is being driven by `resume` or by the scheduler.
   //
@@ -534,6 +541,7 @@ struct VM {
   Value stdout_port = Value::unspecified();
   Value current_in_port = Value::unspecified();
   Value current_out_port = Value::unspecified();
+  Value current_params = Value::nil();   // parameter bindings outside any fiber
 
   // The fiber's own binding when it has one, the VM's otherwise. Every
   // reader of "the current port" must come through these two, or it will
@@ -555,6 +563,14 @@ struct VM {
   }
   inline void set_in_port(Value p) {
     if (current_fiber) current_fiber->in_port = p; else current_in_port = p;
+  }
+  // Parameter bindings follow the ports' rule exactly.
+  inline Value effective_params() const {
+    if (current_fiber && !current_fiber->params.is_unspecified()) return current_fiber->params;
+    return current_params;
+  }
+  inline void set_params(Value p) {
+    if (current_fiber) current_fiber->params = p; else current_params = p;
   }
 
   inline std::ostream &out_stream() const {

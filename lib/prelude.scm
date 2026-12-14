@@ -267,6 +267,69 @@
     (unwind-protect (begin (thunk) (get-output-string port))
       (%set-current-output-port! prev))))
 
+;; --- Parameters (R7RS 4.2.6) ------------------------------------------
+;; (make-parameter init [converter]) makes a procedure of no arguments
+;; whose value parameterize can rebind for the extent of a body. The
+;; bindings are per fiber: a fiber starts with its parent's, and nothing
+;; it rebinds is seen by its parent or its siblings (Fiber::params).
+;;
+;; A parameter is a closure over its key, a pair holding its value
+;; outside any parameterize and its converter. Asked with the private tag,
+;; it hands parameterize that key. Its value is the innermost binding of
+;; the key in %parameter-bindings, an alist, or the key's own.
+(define %parameter-tag (list 'parameter))
+
+(define (make-parameter init . converter)
+  (let* ((convert (if (pair? converter) (car converter) (lambda (x) x)))
+         (key (cons (convert init) convert)))
+    (lambda args
+      (cond ((null? args)
+             (let ((b (assq key (%parameter-bindings))))
+               (if b (cdr b) (car key))))
+            ((eq? (car args) %parameter-tag) key)
+            (else (error "a parameter takes no arguments" args))))))
+
+;; The ports are R7RS parameters too, so (parameterize
+;; ((current-output-port p)) ...) redirects. They keep their own per-fiber
+;; slots, which display and friends read directly.
+(define (%port-setter p)
+  (cond ((eq? p current-output-port) %set-current-output-port!)
+        ((eq? p current-input-port) %set-current-input-port!)
+        (else #f)))
+
+;; Bind each (parameter . value), converted, and answer what to restore:
+;; the bindings before, and the ports before. Every value is converted
+;; before anything is bound, so a converter that raises leaves nothing
+;; changed.
+(define (%parameterize! pairs)
+  (let* ((before (list (%parameter-bindings) (current-output-port) (current-input-port)))
+         (converted
+          (map (lambda (pv)
+                 (let ((set (%port-setter (car pv))))
+                   (if set
+                       (cons set (cdr pv))
+                       (let ((key ((car pv) %parameter-tag)))
+                         (cons key ((cdr key) (cdr pv)))))))
+               pairs)))
+    (let loop ((cs converted) (bindings (car before)))
+      (cond ((null? cs) (%set-parameter-bindings! bindings))
+            ((procedure? (caar cs)) ((caar cs) (cdar cs)) (loop (cdr cs) bindings))
+            (else (loop (cdr cs) (cons (car cs) bindings)))))
+    before))
+
+(define (%unparameterize! before)
+  (%set-parameter-bindings! (car before))
+  (%set-current-output-port! (cadr before))
+  (%set-current-input-port! (caddr before)))
+
+;; The body is not in tail position: the restore must follow it, on a
+;; normal exit, an escape or a raise alike (unwind-protect).
+(defmacro (parameterize bindings . body)
+  (let ((before (gensym)))
+    `(let ((,before (%parameterize! (list ,@(map (lambda (b) `(cons ,(car b) ,(cadr b))) bindings)))))
+       (unwind-protect (let () ,@body)
+         (%unparameterize! ,before)))))
+
 (define (call-with-output-string proc)
   (let ((port (open-output-string)))
     (proc port)

@@ -355,6 +355,7 @@ void Heap::mark_fiber(Fiber *f) {
   mark_value(f->resume_value);
   mark_value(f->out_port);
   mark_value(f->in_port);
+  mark_value(f->params);
   for (Value v : f->saved_continuation) {
     mark_value(v);
   }
@@ -496,6 +497,7 @@ void VM::mark_roots(Heap &h) {
   h.mark_value(stdout_port);
   h.mark_value(current_in_port);
   h.mark_value(current_out_port);
+  h.mark_value(current_params);
   for (const auto &kv : globals) {
     h.mark_value(kv.second);
   }
@@ -1181,6 +1183,7 @@ restart:
         // Dynamic binding: the child starts where the parent stands.
         child->out_port = effective_out_port();
         child->in_port = effective_in_port();
+        child->params = effective_params();
         child->push(closure_val);
         child->stack.resize(std::max<size_t>(1, closure->max_locals), Value::unspecified());
         child->frames.push_back({closure, closure->chunk->code.data(), 0});
@@ -4619,16 +4622,30 @@ void VM::init_primitives() {
 
   // %set-current-output-port! — internal-only (reserved-name convention,
   // see %bracket-vector/%brace-map), not exported as a general Scheme
-  // mutator. Real parameter objects (make-parameter/parameterize) would
-  // be the R7RS-shaped way to expose rebindable dynamic state generally;
-  // absent those, this stays a narrow primitive that only the
-  // with-output-to-file bootstrap below calls, itself wrapped in
+  // mutator. make-parameter and parameterize are the R7RS-shaped way to
+  // rebind dynamic state, and parameterize calls this for the port
+  // parameters; so does the with-output-to-file bootstrap, wrapped in
   // unwind-protect for the restore-on-every-exit guarantee that used to
   // live in ScopedOutPortRebind/ScopedPortCloser (removed — cleanup is
   // now a language feature, not a C++ RAII pattern reinvented per call
   // site).
   def_global("%set-current-output-port!", heap.make_subr("%set-current-output-port!", [](VM &vm, uint32_t, Value *args) -> Value {
     if (Heap::is_port(args[0])) vm.set_out_port(args[0]);
+    return Value::unspecified();
+  }, 1, 1));
+  def_global("%set-current-input-port!", heap.make_subr("%set-current-input-port!", [](VM &vm, uint32_t, Value *args) -> Value {
+    if (Heap::is_port(args[0])) vm.set_in_port(args[0]);
+    return Value::unspecified();
+  }, 1, 1));
+
+  // The parameter bindings in force, and their replacement: the two
+  // primitives under make-parameter and parameterize (lib/prelude.scm).
+  // Per fiber, as the ports are; see Fiber::params.
+  def_global("%parameter-bindings", heap.make_subr("%parameter-bindings", [](VM &vm, uint32_t, Value *) -> Value {
+    return vm.effective_params();
+  }, 0, 0));
+  def_global("%set-parameter-bindings!", heap.make_subr("%set-parameter-bindings!", [](VM &vm, uint32_t, Value *args) -> Value {
+    vm.set_params(args[0]);
     return Value::unspecified();
   }, 1, 1));
 
@@ -7262,6 +7279,7 @@ void VM::init_primitives() {
     // leak that to whoever resumes it.
     child->out_port = vm.effective_out_port();
     child->in_port = vm.effective_in_port();
+    child->params = vm.effective_params();
     child->driven_by_generator = true;
     child->push(args[0]);                       // slot 0: the closure
     if (closure->is_variadic) {

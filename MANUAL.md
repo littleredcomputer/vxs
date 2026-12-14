@@ -90,6 +90,46 @@ fiber's to own. Making the binding fiber-local is what makes the restore
 meaningful, and it also means an abandoned fiber's redirection dies with
 it rather than needing a cleanup to run at all.
 
+### Parameters are fiber-local too
+
+R7RS's `make-parameter` and `parameterize` (4.2.6), with the ports' rule:
+a fiber or a generator starts with its creator's bindings, and nothing it
+rebinds is seen by its creator or its siblings.
+
+```scheme
+(define depth (make-parameter 0))
+(define scale (make-parameter 1 (lambda (x) (* x 2))))   ; a converter
+
+(parameterize ((depth 1) (scale 3)) (list (depth) (scale)))   ; => (1 6)
+(depth)                                                       ; => 0
+
+(define f (parameterize ((depth 'creator))
+            (future (begin (yield) (depth)))))
+(run-fibers)
+(touch f)                                                     ; => creator
+```
+
+Every exit from the body restores the bindings before it: a return, an
+escape, a raise. A `guard`'s handler sees the bindings outside the
+`parameterize`, as R7RS requires. The body is not in tail position, since
+the restore follows it. Converters all run before anything is bound, so
+one that raises binds nothing. A parameter takes no arguments; R7RS
+leaves calling one with an argument to the implementation, and vxs
+refuses it.
+
+The current ports are parameters as well, so
+`(parameterize ((current-output-port s)) ...)` redirects, as R7RS has it.
+They keep their own slots, which `display` and the rest read directly.
+
+Underneath, a fiber holds its bindings as one immutable alist
+(`Fiber::params`): a child shares its creator's by copying a pointer, and
+`parameterize` pushes onto it and puts back what it found. A lookup is a
+search of the bindings in force, which are few.
+
+These are what configuration will be built on: settings that a
+computation, or a fiber, can change for itself without changing them for
+anyone else.
+
 ### `in-generator?`
 
 ```scheme
