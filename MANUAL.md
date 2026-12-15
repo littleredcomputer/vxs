@@ -1350,6 +1350,53 @@ others with a jump back to the top, and the out-of-line procedure taking
 the call's argument count and callee by reference, which keeps them out
 of registers.
 
+### Dispatch: `kind-of`, generic operators, `procedure-arity`
+
+Three primitives that generic arithmetic (Emmy's, to begin with) is built
+on. They are the parts that need the VM: the rest (dispatch tables, a
+hierarchy of kinds, the operators and their types) is Scheme.
+
+```scheme
+(kind-of 1/2)           ; => ratio
+(kind-of (make-up v))   ; => <up>, the record type
+
+(define g+ (make-generic-operator '+ + (lambda args (cons '+ args))))
+(g+ 1 2)                ; => 3, by +
+(g+ 'x 1)               ; => (+ x 1), by the fallback
+
+(procedure-arity car)              ; => (1 . 1)
+(procedure-arity (lambda (a . r) a)) ; => (1 . #f)
+```
+
+- **`kind-of`** answers what a value is in one step, which a dispatcher
+  needs on every call: a chain of predicates in Scheme would be a dozen
+  calls. A record's kind is its record type (which only the VM can read);
+  anything else's is a symbol: `exact-integer` (a fixnum or a bignum),
+  `ratio`, `flonum`, `u32`, `i32`, `f32`, `m31`, `boolean`, `char`,
+  `null`, `keyword`, `symbol`, `string`, `pair`, `vector`, `map`,
+  `procedure`, `bytes`, `view`, `port`, `future`, `generator`,
+  `eof-object`, `unspecified`.
+- **`(make-generic-operator name fast fallback)`** makes a procedure that
+  calls `fast` when every argument is a built-in number (of the tower, a
+  machine number or an m31 element) and `fallback` otherwise, each with
+  the same arguments. `fast` may be `#f`. Built on the applicable-record
+  path, so it is a proper call: a fallback's tail call is a tail call,
+  and it may yield. A mix that `fast` refuses (`(g+ 1u 1)`) is `fast`'s
+  error; the fallback sees only calls with a non-number in them.
+  `generic-operator?` and `generic-operator-name` go with it, and it
+  prints as `#<generic-operator +>`.
+- **`procedure-arity`** gives `(min . max)`, `max` being `#f` when there
+  is no upper bound, for a closure, a primitive, a keyword, map or vector,
+  an applicable record (its `:apply` procedure's, less the record) and a
+  generic operator (its `fast` procedure's, else its fallback's). A
+  procedure written with a rest argument says what it accepts, not what
+  it means: `case-lambda`'s and a parameter's are `(n . #f)`.
+
+**What they cost.** On numbers, a generic `+` costs within 10% of `+`
+itself (89 against 81–86 ms for two million additions), where the same
+test written in Scheme costs twice as much (166 ms). Ordinary calls pay
+nothing for any of it.
+
 ---
 
 ### `case-lambda`

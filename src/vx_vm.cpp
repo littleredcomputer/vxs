@@ -74,6 +74,53 @@ static std::string format_float(float x) {
   return s;
 }
 
+Value VM::record_callable(Value callee, uint32_t argc, const Value *args, bool &with_self) const {
+  with_self = false;
+  if (is_generic_operator(callee)) {
+    const ObjRecord *g = callee.as_ptr<ObjRecord>();
+    Value fast = g->fields[GENERIC_FAST];
+    if (!fast.is_false()) {
+      bool numbers = true;
+      for (uint32_t i = 0; i < argc && numbers; ++i)
+        numbers = vxs_is_number(args[i]) || args[i].has_machine_tag();
+      if (numbers) return fast;
+    }
+    return g->fields[GENERIC_FALLBACK];
+  }
+  with_self = true;
+  return record_type_slot(callee, RECORD_TYPE_APPLY);
+}
+
+int VM::spread_applicable_record(Fiber &f, uint8_t argc) {
+  Value callee = f.top(argc);
+  Value *args;
+  std::vector<Value> scratch;
+  const size_t args_start = f.stack.size() - argc;
+  if (!f.stack.contiguous_range(args_start, argc, &args)) {
+    scratch.resize(argc);
+    for (uint8_t i = 0; i < argc; ++i) scratch[i] = f.stack[args_start + i];
+    args = scratch.data();
+  }
+  bool with_self = false;
+  Value proc = record_callable(callee, argc, args, with_self);
+  if (proc.is_false()) return argc;   // no procedure: the call reports a non-procedure
+  if (!with_self) {
+    f.stack[args_start - 1] = proc;
+    return argc;
+  }
+  if (argc == UINT8_MAX) {
+    f.state = Fiber::State::Error;
+    f.error_message = "[VM Error] too many arguments to call " + format_value(callee);
+    return -1;
+  }
+  f.push(Value::unspecified());
+  const size_t at = f.stack.size() - argc - 2;   // the callee's slot
+  for (size_t i = f.stack.size() - 1; i > at + 1; --i) f.stack[i] = f.stack[i - 1];
+  f.stack[at + 1] = callee;
+  f.stack[at] = proc;
+  return argc + 1;
+}
+
 // The datum a record's type says to print in its place, if it has a
 // write procedure and the procedure answers. The printer is const and the
 // procedure is Scheme, so this is where printing may run code. It does
@@ -238,8 +285,11 @@ std::string VM::format_value(Value v) const {
       }
       case ObjType::Record: {
         ObjRecord *rec = obj->as<ObjRecord>();
-        // A record type's own record prints as the type.
+        // A record type's own record prints as the type, and a generic
+        // operator by its name.
         if (rec->tag == record_type_tag) return "#<record-type " + format_value(rec->fields[0]) + ">";
+        if (rec->tag == generic_operator_type)
+          return "#<generic-operator " + format_value(rec->fields[GENERIC_NAME]) + ">";
         // A type with a write procedure prints as the datum it gives.
         // The depth counts the printing of the datum too, which is where a
         // datum holding its own record would recurse.
@@ -565,6 +615,7 @@ void VM::mark_roots(Heap &h) {
   h.mark_value(current_out_port);
   h.mark_value(current_params);
   h.mark_value(record_type_tag);
+  h.mark_value(generic_operator_type);
   for (const auto &kv : globals) {
     h.mark_value(kv.second);
   }
@@ -4792,6 +4843,127 @@ void VM::init_primitives() {
     vm.heap.note_extra_bytes(rec->fields.capacity() * sizeof(Value));
     return d;
   }, 3, 3));
+
+  // --- The dispatch support Emmy's generic arithmetic is built on ----------
+  //
+  // (make-generic-operator name fast fallback): a procedure that calls fast
+  // when every argument is a built-in number (of the tower, a machine
+  // number or an m31 element) and fallback otherwise, each with the same
+  // arguments. fast may be #f, and is meant to be a primitive: then g:+ of
+  // numbers costs about what + does, while anything else reaches Scheme
+  // with a proper call, so tail calls and yields work across it.
+  {
+    Value d = heap.make_record(record_type_tag, Value::from_symbol_id(intern("record-type")));
+    generic_operator_type = d;   // rooted from here on
+    auto *rec = d.as_ptr<ObjRecord>();
+    rec->fields = {Value::from_symbol_id(intern("generic-operator")), Value::boolean_false(),
+                   Value::boolean_false()};
+  }
+  def_global("make-generic-operator", heap.make_subr("make-generic-operator", [](VM &vm, uint32_t, Value *args) -> Value {
+    auto procedure = [](Value p) { return Heap::is_closure(p) || Heap::is_subr(p); };
+    if (!args[0].is_symbol())
+      return vm.contract_violation("make-generic-operator", "its name is a symbol, got " + vm.format_value(args[0]));
+    if (!args[1].is_false() && !procedure(args[1]))
+      return vm.contract_violation("make-generic-operator",
+                                   "fast is a procedure or #f, got " + vm.format_value(args[1]));
+    if (!procedure(args[2]))
+      return vm.contract_violation("make-generic-operator",
+                                   "fallback is a procedure, got " + vm.format_value(args[2]));
+    Value g = vm.heap.make_record(vm.generic_operator_type, Value::from_symbol_id(vm.intern("generic-operator")));
+    auto *rec = g.as_ptr<ObjRecord>();
+    rec->fields = {args[0], args[1], args[2]};
+    vm.heap.note_extra_bytes(rec->fields.capacity() * sizeof(Value));
+    return g;
+  }, 3, 3));
+  def_global("generic-operator?", heap.make_subr("generic-operator?", [](VM &vm, uint32_t, Value *args) -> Value {
+    return Value::from_bool(vm.is_generic_operator(args[0]));
+  }, 1, 1));
+  def_global("generic-operator-name", heap.make_subr("generic-operator-name", [](VM &vm, uint32_t, Value *args) -> Value {
+    if (!vm.is_generic_operator(args[0]))
+      return vm.contract_violation("generic-operator-name", "expected a generic operator, got " + vm.format_value(args[0]));
+    return args[0].as_ptr<ObjRecord>()->fields[GENERIC_NAME];
+  }, 1, 1));
+
+  // (kind-of x): what x is, in one step, for dispatch. A record's kind is
+  // its record type; anything else's is a symbol naming its built-in kind.
+  // The numbers name their representation's meaning, not its storage: a
+  // fixnum and a bignum are both exact-integer.
+  def_global("kind-of", heap.make_subr("kind-of", [](VM &vm, uint32_t, Value *args) -> Value {
+    const Value x = args[0];
+    auto k = [&vm](const char *name) { return Value::from_symbol_id(vm.intern(name)); };
+    if (vxs_is_exact_integer(x)) return k("exact-integer");
+    if (x.is_double()) return k("flonum");
+    if (x.is_m31()) return k("m31");
+    if (x.is_u32()) return k("u32");
+    if (x.is_i32()) return k("i32");
+    if (x.is_f32()) return k("f32");
+    if (x.is_bool()) return k("boolean");
+    if (x.is_char()) return k("char");
+    if (x.is_nil()) return k("null");
+    if (x.is_keyword()) return k("keyword");
+    if (x.is_symbol()) return k("symbol");
+    if (x.is_eof()) return k("eof-object");
+    if (x.is_unspecified()) return k("unspecified");
+    if (!x.is_ptr()) return k("unknown");
+    switch (x.as_ptr<Obj>()->type) {
+      case ObjType::Record: return x.as_ptr<ObjRecord>()->tag;
+      case ObjType::Ratio: return k("ratio");
+      case ObjType::Cons: return k("pair");
+      case ObjType::Vector: return k("vector");
+      case ObjType::String: return k("string");
+      case ObjType::Symbol: return k("symbol");
+      case ObjType::Map: return k("map");
+      case ObjType::Closure: case ObjType::Subr: return k("procedure");
+      case ObjType::Bytes: return k("bytes");
+      case ObjType::View: return k("view");
+      case ObjType::Port: return k("port");
+      case ObjType::Future: return k("future");
+      case ObjType::Generator: return k("generator");
+      default: return k("unknown");
+    }
+  }, 1, 1));
+
+  // (procedure-arity f): (min . max), the counts of arguments f takes, max
+  // #f when there is no upper bound. For an applicable record, its :apply
+  // procedure's less the record itself; for a generic operator, its fast
+  // procedure's if it has one, else its fallback's. A procedure written
+  // with a rest argument (case-lambda's, a parameter) says (n . #f), which
+  // is what it accepts, not what it means.
+  def_global("procedure-arity", heap.make_subr("procedure-arity", [](VM &vm, uint32_t, Value *args) -> Value {
+    Value f = args[0];
+    uint32_t lo = 0, hi = UINT32_MAX;
+    uint32_t less = 0;
+    for (int depth = 0; depth < 2; ++depth) {
+      if (vm.is_generic_operator(f)) {
+        const ObjRecord *g = f.as_ptr<ObjRecord>();
+        f = g->fields[GENERIC_FAST].is_false() ? g->fields[GENERIC_FALLBACK] : g->fields[GENERIC_FAST];
+      } else if (vm.is_applicable_record(f)) {
+        f = vm.record_type_slot(f, RECORD_TYPE_APPLY);
+        less = 1;
+      } else {
+        break;
+      }
+    }
+    if (Heap::is_closure(f)) {
+      const ObjClosure *c = f.as_ptr<ObjClosure>();
+      lo = c->arity;
+      hi = c->is_variadic ? UINT32_MAX : c->arity;
+    } else if (Heap::is_subr(f)) {
+      const ObjSubr *s = f.as_ptr<ObjSubr>();
+      lo = s->min_args;
+      hi = s->max_args;
+    } else if (f.is_keyword() || Heap::is_map(f) || Heap::is_vector(f)) {
+      lo = 1;
+      hi = 2;
+    } else {
+      return vm.contract_violation("procedure-arity", "expected a procedure, got " + vm.format_value(args[0]));
+    }
+    if (less > lo) return vm.contract_violation("procedure-arity", "its :apply procedure takes no record");
+    lo -= less;
+    if (hi != UINT32_MAX) hi -= less;
+    Value max = hi == UINT32_MAX ? Value::boolean_false() : Value::from_int(hi);
+    return vm.heap.cons(Value::from_int(lo), max);
+  }, 1, 1));
 
   def_global("record?", heap.make_subr("record?", [](VM &, uint32_t, Value *args) -> Value {
     return Heap::is_record(args[0]) ? Value::boolean_true() : Value::boolean_false();

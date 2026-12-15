@@ -570,37 +570,37 @@ struct VM {
     return d->tag == record_type_tag ? d->fields[i] : Value::boolean_false();
   }
   inline bool is_applicable_record(Value v) const {
-    return !record_type_slot(v, RECORD_TYPE_APPLY).is_false();
+    return !record_type_slot(v, RECORD_TYPE_APPLY).is_false() || is_generic_operator(v);
   }
 
   // An applicable record as the callee of a call on f: its type's apply
   // procedure takes its place, with the record itself as the first
   // argument, so (s x) is (apply-proc s x). The window grows by one slot.
   // False, with the fiber in error, if the window is already full.
-  // An applicable record as the callee of a call on f, the callee being
-  // f.top(argc): its type's apply procedure takes its place, with the
-  // record itself as the first argument, so (s x) is (apply-proc s x).
-  // Answers the call's new argument count: argc itself if the callee is
-  // no applicable record, one more once spread, or -1 with the fiber in
-  // error. Out of line and cold, and by value: argc and callee stay in
+  // The type of every generic operator (make-generic-operator), made by
+  // the VM: a record of it holds the operator's name, the procedure for
+  // arguments that are all built-in numbers, and the one for the rest.
+  Value generic_operator_type = Value::unspecified();
+  static constexpr size_t GENERIC_NAME = 0, GENERIC_FAST = 1, GENERIC_FALLBACK = 2;
+  inline bool is_generic_operator(Value v) const {
+    return Heap::is_record(v) && v.as_ptr<ObjRecord>()->tag == generic_operator_type;
+  }
+
+  // What a call of callee, with these arguments, really calls, when callee
+  // is a record: a generic operator's fast procedure if every argument is
+  // a built-in number (and it has one), else its fallback, either taking
+  // the same arguments; or an applicable record's :apply procedure, which
+  // takes the record first (with_self). #f for any other record.
+  Value record_callable(Value callee, uint32_t argc, const Value *args, bool &with_self) const;
+
+  // A record as the callee of a call on f, the callee being f.top(argc):
+  // what it really calls takes its place, with the record inserted as the
+  // first argument when record_callable says so. Answers the call's new
+  // argument count, argc itself if nothing changed, or -1 with the fiber
+  // in error. Out of line and cold, and by value: argc and callee stay in
   // registers in the dispatch loop, where even a reference to them, or a
   // jump back, cost every call several percent.
-  __attribute__((noinline, cold)) int spread_applicable_record(Fiber &f, uint8_t argc) {
-    Value callee = f.top(argc);
-    Value proc = record_type_slot(callee, RECORD_TYPE_APPLY);
-    if (proc.is_false()) return argc;
-    if (argc == UINT8_MAX) {
-      f.state = Fiber::State::Error;
-      f.error_message = "[VM Error] too many arguments to call " + format_value(callee);
-      return -1;
-    }
-    f.push(Value::unspecified());
-    const size_t at = f.stack.size() - argc - 2;   // the callee's slot
-    for (size_t i = f.stack.size() - 1; i > at + 1; --i) f.stack[i] = f.stack[i - 1];
-    f.stack[at + 1] = callee;
-    f.stack[at] = proc;
-    return argc + 1;
-  }
+  __attribute__((noinline, cold)) int spread_applicable_record(Fiber &f, uint8_t argc);
 
   // The fiber's own binding when it has one, the VM's otherwise. Every
   // reader of "the current port" must come through these two, or it will
@@ -894,13 +894,15 @@ struct VM {
       if (argc >= 1) return apply_accessor(fn, argc, args);
       error = std::string(accessor_kind(fn)) + " procedure requires at least 1 argument";
     } else if (is_applicable_record(fn)) {
-      // As the CALL instruction does: the type's apply procedure, with the
-      // record first. All of these are rooted by our caller.
-      std::vector<Value> with_self;
-      with_self.reserve(argc + 1);
-      with_self.push_back(fn);
-      with_self.insert(with_self.end(), args, args + argc);
-      return call_value(record_type_slot(fn, RECORD_TYPE_APPLY), argc + 1, with_self.data());
+      // As the CALL instruction does. All of these are rooted by our caller.
+      bool with_self = false;
+      Value proc = record_callable(fn, argc, args, with_self);
+      if (!with_self) return call_value(proc, argc, args);
+      std::vector<Value> args_with_self;
+      args_with_self.reserve(argc + 1);
+      args_with_self.push_back(fn);
+      args_with_self.insert(args_with_self.end(), args, args + argc);
+      return call_value(proc, argc + 1, args_with_self.data());
     } else {
       error = "Attempted to call non-procedure: " + format_value(fn);
     }
