@@ -92,7 +92,7 @@
                              "return (m_1 - n_2 * floor(m_1 / n_2));")
               (wgsl-body '(modulo time 2) E ""))
 ;; A stand-in for the effectful calls the real environment supplies —
-;; lib/wrangle.scm's generator lives a layer up, and the property being
+;; lib/vxs/wrangle.scm's generator lives a layer up, and the property being
 ;; asserted belongs to the compiler, not to that generator.
 (wgsl-declare! 'draw "draw_one" '(:f32) :f32)
 (define (occurrences hay needle)

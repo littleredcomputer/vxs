@@ -42,19 +42,16 @@
 ;;----------------------------------------------------------------------
 
 ;; The kernel compiler, for wgsl-declare! and define-gpu. Explicit rather
-;; than relying on lib/gpu.scm having loaded it first: this file is loaded
+;; than relying on lib/vxs/gpu.scm having loaded it first: this file is loaded
 ;; directly by layer 18 and by anything that wants only the wrangle.
-(import (vxs wgsl))
 ;; For the log densities, which are define-dual'd there rather than
 ;; hand-written in lib/stat.wgsl: a kernel calling logpdf-normal needs
 ;; that definition emitted into the module, and this is where it comes
 ;; from now.
-(import (vxs dist))
 
 ;; For points-stride: the accessors below index the point buffer, so they
 ;; must agree with whatever fills it. Loading it here rather than trusting
 ;; the caller means the two cannot be loaded out of order.
-(load "lib/points.scm")
 
 ;;--- what a Scheme kernel can call --------------------------------------
 ;; Signatures for the hand-written WGSL in lib/stat.wgsl and
@@ -337,7 +334,7 @@
 ;;
 ;; NOT a private side of the wrangle, though it started as one. The
 ;; renderer may bind the same buffer read-only and ask for named attributes
-;; back — lib/cubes.scm reads pose and shape that way, which is how an
+;; back — lib/vxs/cubes.scm reads pose and shape that way, which is how an
 ;; oriented solid gets its orientation without widening the stride for
 ;; every demo that draws round points. Opt-in on both ends, and the
 ;; read-only flag on scratch-accessors means the render side gets a getter
@@ -619,7 +616,7 @@
 ;; The WGSL identifier is `sdata`, not `shared` — `shared` is a reserved
 ;; word in WGSL and a binding named that will not compile.
 
-;; The machinery moved to lib/vxs/wgsl.scm, because lib/shadertoy.scm wants
+;; The machinery moved to lib/vxs/wgsl.scm, because lib/vxs/shadertoy.scm wants
 ;; it too and only the binding number differs. This file supplies 3.
 (define (wrangle-shared-preamble) (shared-preamble 3))
 

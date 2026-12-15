@@ -7,7 +7,7 @@
 ;;; It lives in lib/ rather than demos/ for one unglamorous reason: every
 ;;; lib/*.scm is compiled into the binary (see src/Makefile), and the
 ;;; browser has no filesystem. `load` resolves an embedded copy by
-;;; BASENAME, so (load "lib/fitplot.scm") means the same thing in the page
+;;; BASENAME, so (load "lib/vxs/fitplot.scm") means the same thing in the page
 ;;; as it does on disk. A demos/ path would work natively and 404 in the
 ;;; browser, which is the worst of the three possible outcomes.
 

@@ -530,7 +530,7 @@ EM_JS(int, js_gpu_run_kernel, (int deviceId, int shaderId, const char *canvasIdP
         visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
         buffer: { type: 'uniform' }
       }];
-      // Binding 1 is what lib/shadertoy.scm's shared-preamble declares.
+      // Binding 1 is what lib/vxs/shadertoy.scm's shared-preamble declares.
       // read-only-storage, matching var<storage, read> there.
       if (shared) bglEntries.push({
         binding: 1,
@@ -577,7 +577,7 @@ EM_JS(int, js_gpu_run_kernel, (int deviceId, int shaderId, const char *canvasIdP
       });
     }
 
-    // Matches struct U in lib/shadertoy.scm: time, width, height, pad.
+    // Matches struct U in lib/vxs/shadertoy.scm: time, width, height, pad.
     device.queue.writeBuffer(entry.ubuf, 0,
       new Float32Array([time, canvas.width, canvas.height, 0.0]));
     // Copied OUT of the wasm heap: writeBuffer on a view into it would be
@@ -614,7 +614,7 @@ EM_JS(int, js_gpu_run_kernel, (int deviceId, int shaderId, const char *canvasIdP
 // the same fields packed tightly on the host do — the mismatch is silent
 // and shows up as points drawn in the wrong places. Indexing a flat float
 // array by hand sidesteps the alignment rules entirely; the stride lives
-// in lib/points.scm and here, and nowhere else.
+// in lib/vxs/points.scm and here, and nowhere else.
 //
 // Pipeline, uniform buffer and storage buffer are cached by (canvas,
 // source) exactly as js_gpu_run_kernel does. The storage buffer is
@@ -664,7 +664,7 @@ EM_JS(int, js_gpu_draw_instances, (int deviceId, int shaderId, const char *canva
         primitive: { topology: 'triangle-list' }
       });
       var ubuf = device.createBuffer({
-        size: 32,   // struct U: 8 floats — see lib/points.scm
+        size: 32,   // struct U: 8 floats — see lib/vxs/points.scm
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
       });
       entry = { device: device, pipeline: pipeline, bgl: bgl, ubuf: ubuf,
@@ -691,7 +691,7 @@ EM_JS(int, js_gpu_draw_instances, (int deviceId, int shaderId, const char *canva
       });
     }
 
-    // Field order is a contract with struct U in lib/points.scm. Nothing
+    // Field order is a contract with struct U in lib/vxs/points.scm. Nothing
     // but layer 17 says so, and getting it wrong is silent: the shader
     // would animate on canvas width, or orbit on the point count.
     device.queue.writeBuffer(entry.ubuf, 0,
@@ -1404,7 +1404,7 @@ static void register_wasm_primitives(VM &vm) {
   // (gpu-run-kernel! device wgsl time [canvas-id]) - draw one frame of a
   // fullscreen kernel shader. `time` reaches the shader as a uniform, so
   // animating costs a 16-byte buffer write per frame rather than a shader
-  // recompile. See lib/shadertoy.scm for the source this expects.
+  // recompile. See lib/vxs/shadertoy.scm for the source this expects.
   vm.def_global("gpu-run-kernel!", vm.heap.make_subr("gpu-run-kernel!", [](VM &vm, uint32_t argc, Value *args) -> Value {
     if (!Heap::is_handle(args[0])) {
       vm.raise_contract("gpu-run-kernel!: expected a device handle, got " +
@@ -1427,7 +1427,7 @@ static void register_wasm_primitives(VM &vm) {
         ? std::string(args[3].as_ptr<ObjString>()->view())
         : std::string("gpu-canvas");
     // Optional shared read-only data, bound at 1 — a table the kernel
-    // reads, which is what lib/shadertoy.scm's shared-preamble declares.
+    // reads, which is what lib/vxs/shadertoy.scm's shared-preamble declares.
     // Absent means the pipeline has no such binding at all, rather than an
     // empty one, since a bind group layout must match its shader.
     const unsigned char *shared_ptr = nullptr;
@@ -2087,6 +2087,7 @@ int vxs_init() {
     js_release_handle(static_cast<int>(id));
   };
   register_wasm_primitives(*g_vm);
+  g_vm->extend_base_library();
   return 1;
 }
 
@@ -2112,7 +2113,7 @@ static std::string escape_json(const std::string &s) {
 // before running any of it. That breaks anything whose EFFECT must land
 // before the next form is COMPILED, and macros are exactly that:
 //
-//   (load "lib/gpu.scm")        ; defines the define-kernel macro
+//   (import (vxs shadertoy))     ; defines the define-kernel macro
 //   (define-kernel plasma ...)  ; needs it registered to compile
 //
 // The load ran at runtime, long after define-kernel had been compiled as

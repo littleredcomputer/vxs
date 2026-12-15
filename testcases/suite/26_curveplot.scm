@@ -1,31 +1,30 @@
 ;;----------------------------------------------------------------------
 ;; Layer 26: the posterior plot follows the model
 ;;
-;; lib/curveplot.scm draws a curve family's posterior by looping the
+;; lib/vxs/curveplot.scm draws a curve family's posterior by looping the
 ;; particles per pixel. The claim it exists to support is that ONE
 ;; define-dual serves the model, the inference and the picture — so what
 ;; is worth testing is not that a shader comes out, but that the shader
 ;; FOLLOWS: change the curve's arity or its body and the plot tracks it
 ;; with no edit of its own.
 ;;
-;; Contrast lib/fitplot.scm, whose `plot-curve!` has the quadratic written
+;; Contrast lib/vxs/fitplot.scm, whose `plot-curve!` has the quadratic written
 ;; into it by hand. That is what a plotter must do when it cannot be told
 ;; what the curve is, and it is the binding this layer asserts is gone.
 ;;
-;; NOTHING HERE RUNS WGSL. run-kernel-loop is stubbed so the real
+;; NOTHING HERE RUNS WGSL. plot-runner is parameterized so the real
 ;; plot-posterior! executes end to end and hands back the shader it would
 ;; have dispatched. What a device does with it still needs an eye.
 ;;----------------------------------------------------------------------
 
 (load "testcases/test_framework.scm")
-(import (vxs gen) (vxs stage) (vxs wgsl))
-(load "lib/curveplot.scm")
+(import (vxs gen) (vxs stage) (vxs wgsl) (vxs curveplot))
 
 (test-suite "26_curveplot: the picture follows the curve")
 
 ;; Capture instead of dispatch.
 (define captured #f)
-(set! run-kernel-loop (lambda (wgsl . opts) (set! captured wgsl) 'stubbed))
+(define (capture! wgsl . opts) (set! captured wgsl) 'stubbed)
 
 ;;--- a two-parameter family ---------------------------------------------
 
@@ -53,7 +52,8 @@
          (picks (bytes-view (make-bytes (* ndraw 4)) :i32)))
     (rng-fill-categorical! (rng-make 0 1 0) picks 0 ndraw ps)
     (set! captured #f)
-    (plot-posterior! gf name cols picks truth ys)
+    (parameterize ((plot-runner capture!))
+      (plot-posterior! gf name cols picks truth ys))
     captured))
 
 (define two (fit-and-draw (line xs 0.5 N) 'line-elem '(1.5 -0.5) 16))
@@ -90,7 +90,7 @@
              (string-contains? two "acc_12 = max(acc_12,"))
 
 ;;--- the same plotter, a wider family -----------------------------------
-;; THE ASSERTION THIS LAYER EXISTS FOR. Nothing in lib/curveplot.scm
+;; THE ASSERTION THIS LAYER EXISTS FOR. Nothing in lib/vxs/curveplot.scm
 ;; changed between these two; the model did.
 
 (define-dual (cubic-elem (x :f32) (a :f32) (b :f32) (c :f32) (d :f32))
@@ -120,7 +120,7 @@
              (string-contains? four "fn shared_d(k : u32) -> f32 { return sdata[48u + k]; }"))
 
 ;;--- the window is derived, not declared --------------------------------
-;; lib/fitplot.scm fixes y to [-5, 14] and defends it: a curve that leaves
+;; lib/vxs/fitplot.scm fixes y to [-5, 14] and defends it: a curve that leaves
 ;; the frame IS the news. That argument holds for a FIXED family with a
 ;; varying fit, and stops holding when the family is the thing being
 ;; edited — a sine in a quadratic's window is not news, it is bad framing.

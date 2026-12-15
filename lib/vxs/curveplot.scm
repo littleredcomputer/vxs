@@ -6,7 +6,7 @@
 ;;; the body, or the NUMBER of parameters, changes all three. There is no
 ;;; second copy of the curve anywhere, which is the whole claim.
 ;;;
-;;; Contrast lib/fitplot.scm, which draws the same posterior on the CPU
+;;; Contrast lib/vxs/fitplot.scm, which draws the same posterior on the CPU
 ;;; and has the quadratic written into it by hand. That is not a criticism
 ;;; of it — it is what a plotter has to do when it cannot be told what the
 ;;; curve is — and it is exactly the binding this removes.
@@ -18,9 +18,6 @@
 ;;; whose width is uniform because the distance is normalised by the
 ;;; screen-space gradient (MANUAL section 6) and therefore measured in
 ;;; pixels rather than in plot units.
-
-(load "lib/gpu.scm")
-(import (vxs stage) (vxs gen) (vxs wgsl))
 
 ;;--- what the kernel is told --------------------------------------------
 ;; One shared region per parameter, NDRAW entries each, plus the truth.
@@ -117,6 +114,11 @@
 ;; `cols` is what `importance` returned and `picks` an :i32 view of
 ;; particle indices resampled by weight — duplicates included, because a
 ;; duplicate is what makes a concentrated posterior LOOK concentrated.
+;;
+;; It hands the shader to (plot-runner), which is run-kernel-loop unless
+;; a caller parameterizes it: layer 26 captures the shader instead.
+
+(define plot-runner (make-parameter run-kernel-loop))
 
 (define (plot-posterior! gf fn cols picks truth ys . opts)
   (let* ((st     (stage gf))
@@ -177,7 +179,7 @@
       (let* ((b  (curveplot-bounds fn v params ndraw xs ys npts))
              (x0 (car b)) (x1 (cadr b)) (y0 (caddr b)) (y1 (cadddr b))
              (dy (* pad (- y1 y0))))
-        (run-kernel-loop
+        ((plot-runner)
          (shadertoy (curveplot-kernel fn params ndraw npts
                                       x0 x1 (- y0 dy) (+ y1 dy) ink))
          "vxs-gpu-canvas" bytes)))))

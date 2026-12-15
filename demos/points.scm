@@ -14,7 +14,7 @@
 ;;; Scheme rewrites every point each frame. Watch the obj/f and GC
 ;;; counters: that CPU cost is what a compute wrangle will delete.
 
-(load "lib/gpu.scm")
+(import (vxs gpu) (vxs points))
 (import (vxs threefry))
 
 (define SIDE 14)                       ; SIDE^3 points

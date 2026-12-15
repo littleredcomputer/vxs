@@ -14,7 +14,7 @@
 ;;; lib/*.scm is embedded in the wasm binary, so load works here even
 ;;; though the browser has no filesystem.
 
-(load "lib/gpu.scm")
+(import (vxs gpu) (vxs shadertoy))
 
 (define-kernel plasma
   (let ((c (- uv 0.5))

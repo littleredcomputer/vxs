@@ -20,9 +20,6 @@
 ;; actors are currently alive.
 ;;----------------------------------------------------------------------
 
-(load "lib/points.scm")
-(load "lib/colour.scm")
-
 ;; (make-point-pool capacity) -> pool
 ;; A pool is (bytes view free-list live-count capacity).
 (define (make-point-pool capacity)

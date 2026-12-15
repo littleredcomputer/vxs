@@ -59,7 +59,7 @@ function check(name, cond, detail) {
     }
   };
 
-  ev('(load "lib/gpu.scm")');
+  ev('(import (vxs gpu) (vxs points) (vxs wrangle) (vxs wgsl))');
   ev('(define dev #f) (define handle #f) (define result #f)');
   ev(`(future
         (let* ((a (touch (request-adapter)))
@@ -121,7 +121,7 @@ function check(name, cond, detail) {
   // the fiber, and guard's continuation contains native frames, so a touch
   // inside one is refused outright. That is a pre-existing rule of this
   // system, not something compilation introduces — every await in
-  // lib/gpu.scm already sits outside any guard for the same reason.
+  // lib/vxs/gpu.scm already sits outside any guard for the same reason.
   //
   // So the shape under test is the legal one: a bare await, and a bad
   // shader kills the fiber loudly with the compile message attached. The

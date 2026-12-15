@@ -1,5 +1,5 @@
 ;;----------------------------------------------------------------------
-;; Layer 19: the point pool (lib/actors.scm)
+;; Layer 19: the point pool (lib/vxs/actors.scm)
 ;;
 ;; A fiber per actor only works if an actor can OWN a slot in the point
 ;; buffer — hold it for its life and hand it back when it dies. Without
@@ -16,7 +16,7 @@
 ;;----------------------------------------------------------------------
 
 (load "testcases/test_framework.scm")
-(load "lib/actors.scm")
+(import (vxs actors) (vxs points))
 
 (test-suite "19_actors: point ownership for fiber-per-agent")
 

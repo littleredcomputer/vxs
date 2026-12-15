@@ -124,9 +124,9 @@
 
   // The animated kernel demo. Everything interesting here is that the
   // WGSL is not written out: it is COMPILED, in Scheme, in the browser,
-  // from the expression in `kernel`. lib/shadertoy.scm and lib/vxs/wgsl.scm
-  // reach this page because every lib/*.scm is embedded in the binary and
-  // `load` falls back to that table — there is no filesystem here.
+  // from the expression in `kernel`. (vxs shadertoy) and (vxs wgsl) reach
+  // this page because every library file is embedded in the binary and
+  // `import` falls back to that table — there is no filesystem here.
   //
   // The loop runs one frame per (yield), pumped by the same
   // requestAnimationFrame driver as everything else. `time` reaches the
@@ -137,7 +137,7 @@
   // yield inside it would kill the fiber. On failure the loop stops rather
   // than reporting the same error sixty times a second.
   var KERNEL_SCHEME = [
-    '(load "lib/shadertoy.scm")',
+    '(import (vxs shadertoy))',
     '',
     '(define kernel',
     "  '(let ((c (- uv 0.5))",

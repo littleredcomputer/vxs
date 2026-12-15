@@ -1,5 +1,5 @@
 ;;----------------------------------------------------------------------
-;; Layer 16: the Shadertoy harness (lib/shadertoy.scm)
+;; Layer 16: the Shadertoy harness (lib/vxs/shadertoy.scm)
 ;;
 ;; lib/vxs/wgsl.scm compiles a kernel and knows nothing about where it runs.
 ;; This layer covers the smallest HARNESS for one: a fragment shader over a
@@ -18,7 +18,7 @@
 
 (load "testcases/test_framework.scm")
 (import (vxs wgsl))
-(load "lib/shadertoy.scm")
+(import (vxs shadertoy))
 
 (test-suite "16_shadertoy: fullscreen fragment harness")
 
@@ -107,7 +107,7 @@
 ;; It used not to. A kernel could call a define-gpu or define-dual
 ;; function, type-check here, and then fail in the browser as an
 ;; unresolved call target — the one failure this checker exists to catch
-;; rather than forward. lib/wrangle.scm had always emitted them; this
+;; rather than forward. lib/vxs/wrangle.scm had always emitted them; this
 ;; harness had not, and nothing noticed because no fragment kernel had
 ;; wanted one yet. The curve-fit plot wants one immediately.
 

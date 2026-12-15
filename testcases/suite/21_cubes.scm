@@ -1,5 +1,5 @@
 ;;----------------------------------------------------------------------
-;; Layer 21: map cube (lib/cubes.scm)
+;; Layer 21: map cube (lib/vxs/cubes.scm)
 ;;
 ;; The same point buffer and the same seven floats, drawn as solid
 ;; geometry instead of sprites. Nothing here runs WGSL, so these are
@@ -20,7 +20,7 @@
 ;;----------------------------------------------------------------------
 
 (load "testcases/test_framework.scm")
-(load "lib/cubes.scm")
+(import (vxs cubes) (vxs points) (vxs wrangle))
 
 ;; cubes-wgsl is a procedure now: the shader depends on whether a stock
 ;; `pose` attribute was declared.
@@ -113,7 +113,7 @@
                      (else (loop (cdr ps) (cdr ns))))))
 
 ;;--- it must not billboard ----------------------------------------------
-;; THE difference from lib/points.scm. A sprite adds its corner offset
+;; THE difference from lib/vxs/points.scm. A sprite adds its corner offset
 ;; after projection so it always faces the camera; a cube adds it in world
 ;; space, before, so it turns with the scene. Get this wrong and you get
 ;; flat hexagons that never rotate — which looks like a lighting bug.
@@ -182,7 +182,7 @@
              (string-contains? csrc "vec3<f32>(0.80));"))
 
 ;;--- the coupling with the point buffer ---------------------------------
-;; Same seven floats as lib/points.scm. If the stride drifts, cubes read
+;; Same seven floats as lib/vxs/points.scm. If the stride drifts, cubes read
 ;; their neighbours' attributes and nothing errors.
 
 (assert-equal "cubes and sprites share a stride" 7 points-stride)

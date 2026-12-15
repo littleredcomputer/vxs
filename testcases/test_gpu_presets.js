@@ -4,7 +4,7 @@
 // These six presets were previously verifiable only by opening a browser,
 // picking one from a dropdown, and looking at a canvas — which meant a
 // regression could be described but never pasted, and that the render
-// loops in lib/gpu.scm were the least-tested code in the system despite
+// loops in lib/vxs/gpu.scm were the least-tested code in the system despite
 // being the code every demo runs through.
 //
 // The source is EXTRACTED FROM web/app.js rather than copied here. A test
@@ -72,28 +72,6 @@ function extractPresets(names) {
 // the script offers must have a file. Drift between the three is silent in
 // the browser — a dropdown entry that loads nothing — so it is checked
 // here instead.
-// Every demo must load lib/gpu.scm itself.
-//
-// Declarations like scratch-attributes! are GLOBAL, and the page does not
-// reset the VM between presets — it only clears fibers. A demo that
-// inherited an earlier one's attributes would emit a scratch binding that
-// nothing binds, which is a validation failure rather than a wrong picture,
-// but only on the particular order someone happened to click.
-//
-// Loading lib/gpu.scm re-runs lib/wrangle.scm, whose (define scratch-attrs
-// '()) puts the declarations back to a known state. Seven demos already did
-// this; two relied on declaring everything themselves, which works right up
-// until one of them stops.
-function checkDemosAreSelfContained(names) {
-  for (const n of names) {
-    const src = fs.readFileSync(path.join(__dirname, '..', 'demos', n + '.scm'), 'utf8');
-    if (src.indexOf('(load "lib/gpu.scm")') < 0) {
-      throw new Error(`demos/${n}.scm does not load lib/gpu.scm, so it inherits ` +
-                      `whatever the previously loaded demo declared`);
-    }
-  }
-}
-
 function checkManifest() {
   const app = fs.readFileSync(path.join(__dirname, '..', 'web', 'app.js'), 'utf8');
   const block = app.slice(app.indexOf('const PRESET_NAMES = ['));
@@ -124,7 +102,6 @@ function checkManifest() {
 (async () => {
   checkAppParses();
   checkManifest();
-  checkDemosAreSelfContained(GPU_PRESETS);
   const presets = extractPresets(GPU_PRESETS);
 
   // Presets talk to the page. Keep their chatter out of the report, but
@@ -191,8 +168,24 @@ function checkManifest() {
     passed++;
   }
 
+  // Every demo must import what it uses. Library state (scratch
+  // attributes, shared layouts) is per program, and the page does not reset
+  // the VM between presets, only clears fibers. Clearing unloads the
+  // libraries AND drops the top level's imports, so a demo that forgot an
+  // import fails in the loop above on every order, rather than quietly
+  // using the previous demo's copy. This checks the second half.
+  clear();
+  const leaked = ev('(make-points 4)');
+  if (!/unbound/i.test(leaked)) {
+    fail('clear', `the last preset's imports outlived it: (make-points 4) gave ${leaked.trim()}`);
+  } else {
+    console.log(`  ✅ [PASS] ${'clear'.padEnd(9)} a cleared program's imports are gone`);
+    passed++;
+  }
+
+  const total = GPU_PRESETS.length + 1;
   console.log('\n────────────────────────────────────────────────────────────────');
-  console.log(`GPU presets: ${GPU_PRESETS.length} | Passed: ${passed} | Failed: ${failed}`);
+  console.log(`GPU presets: ${total} | Passed: ${passed} | Failed: ${failed}`);
   console.log(failed ? '💥 GPU PRESET VERIFICATION FAILED' : '✨ ALL GPU PRESETS VERIFIED ✨');
   process.exit(failed ? 1 : 0);
 })();

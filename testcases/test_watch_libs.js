@@ -65,7 +65,7 @@ const createVxsModule = require(path.join(root, 'web', 'vxs.js'));
   // a compiled wrangle kernel, and a few MB of point and scratch buffers.
   ev('(eval-budget-ms! 20000)');
   let r = attempt(() => ev(`
-    (load "lib/gpu.scm")
+    (import (vxs gpu) (vxs points) (vxs wrangle))
     (define N 100000)
     (define grid (make-points N))
     (scratch-attributes! '((a :f32) (b :f32) (c :f32) (d :f32) (e :f32)))

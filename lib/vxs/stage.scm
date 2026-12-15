@@ -732,7 +732,7 @@
 ;; The free names in the result are the interface a wrangle has to supply:
 ;; a scalar choice becomes a plain name (a kernel function parameter), and
 ;; a batched choice or a data buffer becomes a one-argument accessor of
-;; the same name. That is the shape lib/wrangle.scm already declares
+;; the same name. That is the shape lib/vxs/wrangle.scm already declares
 ;; buffer readers in, so wiring it up later adds no new concept.
 
 (define (staged-kernel st)

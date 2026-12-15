@@ -23,8 +23,8 @@
 ;;; textures and ping-ponged, and birth and death are where that model
 ;;; gives up entirely. Here the CPU decides and the GPU draws.
 
-(load "lib/gpu.scm")
-(load "lib/actors.scm")
+(import (vxs gpu) (vxs points))
+(import (vxs actors))
 (import (vxs threefry))
 
 (define CAPACITY 900)

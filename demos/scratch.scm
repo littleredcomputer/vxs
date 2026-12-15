@@ -2,8 +2,8 @@
 ;;; Scratch — a cube of points in 3D. Drag to orbit, scroll to zoom.
 ;;; ==========================================================
 ;;; Watch mode fetches this file over the static server, along with every
-;;; lib/*.scm, and re-runs on save. The libraries are re-registered each
-;;; pass, so editing lib/points.scm or lib/vxs/wgsl.scm takes effect here
+;;; library file, and re-runs on save. The libraries are re-registered each
+;;; pass, so editing lib/vxs/points.scm or lib/vxs/wgsl.scm takes effect here
 ;;; WITHOUT a rebuild.
 ;;;
 ;;; Serve from the repo root, not from web/:
@@ -17,7 +17,7 @@
 ;;; more slowly than the page repaints. That gap is what the wrangle
 ;;; closes.
 
-(load "lib/gpu.scm")
+(import (vxs gpu) (vxs points))
 (import (vxs threefry))
 
 (define SIDE 14)                       ; SIDE^3 points

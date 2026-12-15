@@ -1,7 +1,7 @@
 ;;----------------------------------------------------------------------
-;; Layer 17: the instanced-points harness (lib/points.scm)
+;; Layer 17: the instanced-points harness (lib/vxs/points.scm)
 ;;
-;; The second harness over the same GPU. lib/shadertoy.scm draws one
+;; The second harness over the same GPU. lib/vxs/shadertoy.scm draws one
 ;; full-screen quad and computes a colour per pixel; this draws one small
 ;; quad per POINT and reads its attributes from a storage buffer. Who fills
 ;; that buffer is deliberately not the harness's business — Scheme does
@@ -19,7 +19,7 @@
 ;;----------------------------------------------------------------------
 
 (load "testcases/test_framework.scm")
-(load "lib/points.scm")
+(import (vxs points))
 
 (test-suite "17_points: instanced point buffers")
 

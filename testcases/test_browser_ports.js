@@ -89,11 +89,11 @@ const createVxsModule = require(require('path').join(__dirname, '..', 'web', 'vx
 
   {
     const r = ev([
-      '(load "lib/gpu.scm")',
+      '(import (vxs shadertoy))',
       '(define-kernel k (vec3 (swizzle uv x) 0 0))',
       '(string? k)'
     ].join('\n'));
-    check("a macro from a loaded lib is usable in the same submission",
+    check("a macro from an imported library is usable in the same submission",
           r.trim() === '#t', `got ${r}`);
   }
 
@@ -204,6 +204,11 @@ const createVxsModule = require(require('path').join(__dirname, '..', 'web', 'vx
     const over = ev('(import (vxs wgsl)) (wgsl-code 1 (quote ()))');
     check("a registered override wins over the baked-in copy, at the next import",
           over.trim() === '"FROM-OVERRIDE"', `got ${over}`);
+    // And put the real one back, as watch mode would on the next save:
+    // the GPU libraries below import (vxs wgsl).
+    M.ccall('vxs_register_lib', null, ['string', 'string'],
+            ['vxs/wgsl.sld', require('fs').readFileSync(
+              require('path').join(__dirname, '..', 'lib', 'vxs', 'wgsl.sld'), 'utf8')]);
 
     // A plain file registered under a bare name is found however its path
     // was spelled.
@@ -218,7 +223,7 @@ const createVxsModule = require(require('path').join(__dirname, '..', 'web', 'vx
   // Only testable here: mouse-wheel is a wasm-build primitive, so the
   // Scheme suite cannot reach it.
   {
-    ev('(load "lib/gpu.scm")');
+    ev('(import (vxs gpu) (vxs points))');
     ev('(define cam (make-camera))');
     const dist = () => parseFloat(ev('(camera-distance cam)'));
 

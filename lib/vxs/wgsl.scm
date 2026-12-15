@@ -935,7 +935,7 @@
     ;; thing a body does, and the only place statements enter this language.
     ;;
     ;; Registered rather than built in, because the compiler has no
-    ;; business knowing what a point is. lib/wrangle.scm owns that concept
+    ;; business knowing what a point is. lib/vxs/wrangle.scm owns that concept
     ;; and installs the handler; this file only knows that some forms end a
     ;; body instead of producing a value.
     ((map-ref wgsl-terminals op)

@@ -3362,7 +3362,7 @@ static std::unique_ptr<std::ifstream> open_input_with_fallback(const std::string
 // lib/ compiled into the binary. A file in a subdirectory of lib/ is
 // embedded by its path inside lib/ ("vxs/wgsl.sld"), so a path that reaches
 // through lib/ tries that name first. Otherwise by BASENAME, so that
-// (load "lib/points.scm"), (load "points.scm") and a bare name all resolve
+// (load "lib/demo.scm"), (load "demo.scm") and a bare name all resolve
 // to the same entry — the browser has no directories to be relative to.
 static const char *embedded_lib_source(const std::string &path) {
   size_t lib = path.rfind("lib/");
@@ -3725,13 +3725,17 @@ std::string vxs_qualified_key(VM &vm, Value library, Value name, bool exported) 
 
 // (vxs base): every global and macro that exists once the prelude has run.
 static void register_base_library(VM &vm) {
-  auto base = std::make_unique<VM::Library>();
-  base->name = "(vxs base)";
+  auto &base = vm.libraries["(vxs base)"];
+  if (!base) {
+    base = std::make_unique<VM::Library>();
+    base->name = "(vxs base)";
+    base->loading = false;
+  }
   for (const auto &kv : vm.globals) base->exports.emplace(kv.first, kv.first);
   for (const auto &kv : vm.macros) base->exports.emplace(kv.first, kv.first);
-  base->loading = false;
-  vm.libraries[base->name] = std::move(base);
 }
+
+void VM::extend_base_library() { register_base_library(*this); }
 
 void VM::init_primitives() {
   // 1. Math & Arithmetic

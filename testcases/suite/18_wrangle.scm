@@ -1,5 +1,5 @@
 ;;----------------------------------------------------------------------
-;; Layer 18: the compute wrangle (lib/wrangle.scm, lib/rng.wgsl, lib/stat.wgsl)
+;; Layer 18: the compute wrangle (lib/vxs/wrangle.scm, lib/rng.wgsl, lib/stat.wgsl)
 ;;
 ;; Third harness: shadertoy is pixel -> colour, points is a draw, this is
 ;; point -> point — the same buffer the renderer reads, rewritten on the
@@ -18,9 +18,9 @@
 ;;----------------------------------------------------------------------
 
 (load "testcases/test_framework.scm")
-(load "lib/points.scm")
-(load "lib/wrangle.scm")
-(load "lib/gpu.scm")
+(import (vxs points) (vxs shadertoy))
+(import (vxs wrangle))
+(import (vxs gpu))
 (import (vxs dist) (vxs wgsl))
 
 (test-suite "18_wrangle: GPU compute over the point buffer")
@@ -414,7 +414,7 @@
                                                 :flag) acc)))))))
 (wrangle-params! '(sigma radius gain))   ; leave the env as we found it
 
-;;--- the accessors derive their stride from lib/points.scm ---------------
+;;--- the accessors derive their stride from lib/vxs/points.scm ---------------
 (assert-true "pt_pos indexes by the shared stride"
              (string-contains? src (string-append "let b = i * " points-stride-wgsl ";")))
 (assert-true "and so does pt_size"

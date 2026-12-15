@@ -1,7 +1,7 @@
 ;;----------------------------------------------------------------------
 ;; The browser driver for kernel shaders
 ;;
-;; lib/vxs/wgsl.scm compiles a kernel; lib/shadertoy.scm wraps it in a
+;; lib/vxs/wgsl.scm compiles a kernel; lib/vxs/shadertoy.scm wraps it in a
 ;; fullscreen shader; this file runs the result. It is the only one of the
 ;; three that needs a host — request-adapter and gpu-run-kernel! exist in
 ;; the wasm build and nowhere else — which is why it is a separate file and
@@ -13,11 +13,6 @@
 ;; not: the GPU primitives are simply unbound there, which surfaces as an
 ;; ordinary unbound-variable error at the call.
 ;;----------------------------------------------------------------------
-
-(load "lib/shadertoy.scm")
-(load "lib/points.scm")
-(load "lib/wrangle.scm")
-(load "lib/cubes.scm")
 
 ;; PAUSING. Every loop below keeps DRAWING while paused and only stops the
 ;; simulation CLOCK. Stopping the scheduler instead would freeze the

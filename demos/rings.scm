@@ -9,7 +9,7 @@
 ;;; Hard edges are what conditionals buy. Without them every kernel this
 ;;; language can express is a smooth gradient.
 
-(load "lib/gpu.scm")
+(import (vxs gpu) (vxs shadertoy))
 
 (define-kernel rings
   (let ((c (- uv 0.5))

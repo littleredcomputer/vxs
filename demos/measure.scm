@@ -27,12 +27,12 @@
 ;;; over implausible parameters would measure the wrong part of the range.
 
 ;; lib/vxs/stage.scm FIRST. It loads lib/vxs/wgsl.scm, which resets the terminal
-;; table, and lib/wrangle.scm registers `point` into that table when
-;; lib/gpu.scm pulls it in. Loading these the other way round costs the
+;; table, and lib/vxs/wrangle.scm registers `point` into that table when
+;; lib/vxs/gpu.scm pulls it in. Loading these the other way round costs the
 ;; `point` terminal and the error names the operator rather than the
 ;; cause, so the order is worth stating rather than discovering twice.
-(import (vxs stage) (vxs gen) (vxs wgsl))
-(load "lib/gpu.scm")
+(import (vxs stage) (vxs gen) (vxs wgsl) (vxs points) (vxs wrangle))
+(import (vxs gpu))
 
 (define NPTS 32)
 ;; The host does K importance samples and K oracle evaluations before the

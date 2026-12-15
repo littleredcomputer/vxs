@@ -1,7 +1,7 @@
 ;;----------------------------------------------------------------------
 ;; Instanced points in 3D: a buffer of point data, drawn as sprites
 ;;
-;; The second harness. lib/shadertoy.scm draws one full-screen quad and
+;; The second harness. lib/vxs/shadertoy.scm draws one full-screen quad and
 ;; computes a colour per pixel; this one draws one small quad per POINT and
 ;; reads its attributes from a storage buffer. Same GPU, opposite shape:
 ;; there the work is per-pixel and stateless, here it is per-element and

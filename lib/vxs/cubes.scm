@@ -33,16 +33,12 @@
 ;; not need, and the reason VEX has @orient and @up at all.
 ;;----------------------------------------------------------------------
 
-(import (vxs wgsl))
-(load "lib/points.scm")
 ;; For scratch-attrs: the renderer recognises a declared `pose` attribute
 ;; and reads it from the same buffer the kernel writes.
-(load "lib/wrangle.scm")
 
 ;; Vertices per instance. The draw call and this constant must agree, and
 ;; layer 21 asserts the shader against it.
 (define cube-vertex-count 36)
-
 
 ;;--- the shape table ----------------------------------------------------
 ;; Three solids in one draw call. An instance names a shape and the vertex

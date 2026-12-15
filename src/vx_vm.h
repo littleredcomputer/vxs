@@ -473,14 +473,24 @@ struct VM {
     if (it != env.scope.end()) return it->second;
     return current_library ? current_library->name + " " + spelling : spelling;
   }
+  // (vxs base) exports what the VM defines when it is built. A host that
+  // registers primitives of its own afterwards (the browser's canvas and
+  // GPU) calls this once they are in, so that a library can import them.
+  // Not later: by then the top level's own definitions are globals too.
+  void extend_base_library();
+
   // Forget every loaded library but (vxs base), so the next import of
   // each loads it again, redefining its globals in place. The page does
   // this when a program starts afresh, as a reload of each file used to.
+  // The top level's imports go too. They name the bindings of libraries
+  // that are no longer loaded, and keeping them would let a program that
+  // never imports a library still reach the last program's copy of it.
   inline void unload_libraries() {
     for (auto it = libraries.begin(); it != libraries.end();) {
       if (it->first == "(vxs base)") ++it;
       else it = libraries.erase(it);
     }
+    top_level.scope.clear();
   }
 
   inline bool is_imported(const std::string &spelling) const {

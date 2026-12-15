@@ -34,8 +34,8 @@
 ;;; additive blending — sprites accumulate and order does not matter, solid
 ;;; geometry occludes and order is everything.
 
-(load "lib/gpu.scm")
-(load "lib/actors.scm")
+(import (vxs gpu) (vxs points))
+(import (vxs actors))
 (import (vxs threefry))
 
 (define CAPACITY 500)

@@ -25,8 +25,6 @@
 ;; the kernel.
 ;;----------------------------------------------------------------------
 
-(import (vxs wgsl))
-
 ;; What a Shadertoy-shaped kernel may refer to.
 (define shadertoy-env '((uv . :vec2f) (time . :f32) (res . :vec2f)))
 
@@ -95,7 +93,7 @@
        (shared-preamble 1)
        ;; The define-gpu and define-dual functions, which this harness used
        ;; NOT to emit — so a kernel could call one, type-check here, and
-       ;; fail in the browser as an unresolved call target. lib/wrangle.scm
+       ;; fail in the browser as an unresolved call target. lib/vxs/wrangle.scm
        ;; had always included them; this one had not, and nothing noticed
        ;; because no fragment kernel had wanted one yet.
        ;;
@@ -133,4 +131,4 @@
 ;; millisecond compile per run; parameterizing a shader belongs in a
 ;; uniform, not in recompiling it.
 (defmacro (define-kernel name body)
-  `(define ,name (shadertoy ',body)))
+  `(define ,name ((@@ (vxs shadertoy) shadertoy) ',body)))

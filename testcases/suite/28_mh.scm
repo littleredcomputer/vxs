@@ -25,10 +25,10 @@
 (load "testcases/test_framework.scm")
 ;; mh.scm before gpu.scm: it loads stage.scm, which loads wgsl.scm and
 ;; resets the terminal table that wrangle.scm registers `point` into.
-(import (vxs mh))
+(import (vxs mh) (vxs wrangle))
 (import (vxs dist) (vxs gen) (vxs stage) (vxs wgsl))
 (import (vxs gibbs))
-(load "lib/gpu.scm")
+(import (vxs gpu))
 
 (test-suite "28_mh: random-walk MH over a staged log-joint")
 

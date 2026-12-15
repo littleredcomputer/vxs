@@ -7,7 +7,7 @@
 ;;; anywhere in this file. `importance` (lib/vxs/gen.scm) takes the model and
 ;;; the data and does the rest, because a model that calls `at` is a
 ;;; coroutine, and a coroutine can be driven by anything. The painting
-;;; lives in lib/fitplot.scm so that it stays out of the way.
+;;; lives in lib/vxs/fitplot.scm so that it stays out of the way.
 ;;;
 ;;; Runs once and stops. Change something, press Cmd-Enter, look again.
 ;;;
@@ -137,7 +137,7 @@
 
 ;;--- the picture --------------------------------------------------------
 
-(load "lib/fitplot.scm")
+(import (vxs fitplot))
 (plot-fit! xs ys NPTS soa picks (list A0 B0 C0) ess)
 
 (define (1dp x) (/ (round (* 10.0 x)) 10.0))

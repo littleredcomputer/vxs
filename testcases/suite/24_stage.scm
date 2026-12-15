@@ -141,7 +141,7 @@
 
 ;; A scalar choice is a plain name (a kernel parameter); a batched choice
 ;; and a data buffer are one-argument accessors. That is the interface a
-;; wrangle has to supply, and the shape lib/wrangle.scm already declares
+;; wrangle has to supply, and the shape lib/vxs/wrangle.scm already declares
 ;; buffer readers in.
 (define KENV '((a . :f32) (b . :f32) (c . :f32)))
 

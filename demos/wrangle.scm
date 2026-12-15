@@ -30,7 +30,7 @@
 ;;; position in a stream, so re-running the kernel every frame reproduces
 ;;; the identical cloud instead of making it flicker.
 
-(load "lib/gpu.scm")
+(import (vxs gpu) (vxs colour) (vxs points) (vxs wrangle))
 (import (vxs dist))
 
 (define N 60000)

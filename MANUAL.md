@@ -3464,10 +3464,10 @@ So the visual half is reachable without any of the decisions the staged
 path is still circling, and the compute half waits for a program that
 wants K in the hundreds of thousands.
 
-The one missing piece of infrastructure is small: `lib/shadertoy.scm` has
+The one missing piece of infrastructure is small: `lib/vxs/shadertoy.scm` has
 only a uniform at binding 0, so it cannot read a particle table. It needs
 a read-only storage binding with declared accessors — exactly the
-`shared-layout!` pattern `lib/wrangle.scm` already implements at binding 3.
+`shared-layout!` pattern `lib/vxs/wrangle.scm` already implements at binding 3.
 
 #### ✅ Screen-space derivatives, not autodiff, for the near-SDF — **done**
 

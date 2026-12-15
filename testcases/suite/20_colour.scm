@@ -1,7 +1,7 @@
 ;;----------------------------------------------------------------------
 ;; Layer 20: the heat ramp, and the fact that there are two of it
 ;;
-;; lib/colour.wgsl runs on the GPU for the wrangle; lib/colour.scm runs on
+;; lib/colour.wgsl runs on the GPU for the wrangle; lib/vxs/colour.scm runs on
 ;; the CPU because actors choose their own colour and actors are Scheme.
 ;; The same five control points therefore exist in two languages, and
 ;; duplication drifts.
@@ -13,7 +13,7 @@
 ;;----------------------------------------------------------------------
 
 (load "testcases/test_framework.scm")
-(load "lib/actors.scm")
+(import (vxs actors) (vxs colour) (vxs points))
 
 (test-suite "20_colour: the heat ramp in two languages")
 
