@@ -2151,6 +2151,52 @@ static bool values_equal(Value a, Value b) {
   }
 }
 
+bool vxs_equal(Value a, Value b) { return values_equal(a, b); }
+
+static Value subr_equal(VM &, uint32_t, Value *args) {
+  return Value::from_bool(values_equal(args[0], args[1]));
+}
+
+// A hash that agrees with equal?, for an equal? map's index: it walks what
+// equal? walks, and hashes everything else as eqv? compares it. The walk
+// stops after EQUAL_HASH_NODES nodes, so a long key costs a bounded hash
+// and a deep one a bounded C++ recursion; keys that agree on their first
+// nodes then share a hash, and equal? tells them apart.
+static constexpr int EQUAL_HASH_NODES = 256;
+
+static uint64_t equal_hash_mix(uint64_t h, uint64_t x) { return ObjMap::KeyHash{}(h ^ x) + 0x9e3779b97f4a7c15ULL; }
+
+static uint64_t equal_hash_walk(Value v, uint64_t h, int &budget) {
+  for (;;) {
+    if (--budget < 0) return h;
+    if (Heap::is_cons(v)) {
+      h = equal_hash_walk(Heap::car(v), equal_hash_mix(h, 1), budget);
+      v = Heap::cdr(v);
+      continue;
+    }
+    if (Heap::is_string(v))
+      return equal_hash_mix(h, std::hash<std::string_view>{}(v.as_ptr<ObjString>()->view()));
+    if (Heap::is_vector(v)) {
+      const ObjVector *vec = v.as_ptr<ObjVector>();
+      h = equal_hash_mix(h, 2 + vec->size);
+      for (uint32_t i = 0; i < vec->size && budget > 0; ++i) h = equal_hash_walk(vec->get(i), h, budget);
+      return h;
+    }
+    if (Heap::is_bytes(v)) {
+      const std::vector<uint8_t> &d = v.as_ptr<ObjBytes>()->data;
+      return equal_hash_mix(h, std::hash<std::string_view>{}(
+                                   std::string_view(reinterpret_cast<const char *>(d.data()), d.size())));
+    }
+    if (const Obj *n = ObjMap::number_key(v)) return equal_hash_mix(h, ObjMap::number_hash(n));
+    return equal_hash_mix(h, v.raw);
+  }
+}
+
+uint64_t vxs_equal_hash(Value v) {
+  int budget = EQUAL_HASH_NODES;
+  return equal_hash_walk(v, 0, budget);
+}
+
 // --- generic arithmetic ----------------------------------------------
 // The primitives keep a fast path for fixnums and flonums, which is where
 // nearly all arithmetic happens, and come here when a bignum is involved.
@@ -6586,15 +6632,12 @@ void VM::init_primitives() {
   // ---------------------------------------------------------------------------
   // Modern Collections: Associative Maps
   // ---------------------------------------------------------------------------
-  // An ObjMap is an insertion-ordered association vector with linear lookup,
-  // NOT a hash table: the right structure for the few-dozen-key registries
-  // and records it holds, and the wrong one for ten thousand keys. The
-  // hash-map-* aliases that used to sit beside these promised otherwise and
-  // are gone; a real hash table, if one is ever wanted, gets its own type
-  // and its own name.
+  // An ObjMap is an insertion-ordered association vector, which builds a
+  // hash index once it is large (see ObjMap). The constructors are the
+  // {k v ...} literal and make-map, below.
   //
-  // The only constructor is the {k v ...} literal, which desugars to this
-  // reserved name — see the %bracket-vector comment above. The reader
+  // The {k v ...} literal desugars to this reserved name — see the
+  // %bracket-vector comment above. The reader
   // refuses an odd count; this check covers a direct call, which used to
   // drop the unpaired key silently.
   def_global("%brace-map", heap.make_subr("%brace-map", [](VM &vm, uint32_t argc, Value *args) -> Value {
@@ -6607,6 +6650,21 @@ void VM::init_primitives() {
     }
     return vm.heap.make_map(std::move(kvs));
   }, 0, UINT32_MAX));
+
+  // (make-map) is {}; (make-map equal?) is an empty map whose keys compare
+  // by equal?, SRFI 125's (make-hash-table equal?): see AN EQUAL? MAP at
+  // ObjMap. Every map-* procedure works on either. equal? is the one rule
+  // offered beside the default, because it is the one asked for, by memo
+  // tables keyed on expressions; another would come with its own hash.
+  def_global("make-map", heap.make_subr("make-map", [](VM &vm, uint32_t argc, Value *args) -> Value {
+    const bool by_equal = argc == 1;
+    if (by_equal && !(Heap::is_subr(args[0]) && args[0].as_ptr<ObjSubr>()->fn == subr_equal))
+      vm.raise_contract("make-map: the key rule is equal?, or none for the default rule; got " +
+                        vm.format_value(args[0]));
+    Value m = vm.heap.make_map();
+    m.as_ptr<ObjMap>()->by_equal = by_equal;
+    return m;
+  }, 0, 1));
 
   auto subr_map_ref = [](VM &vm, uint32_t argc, Value *args) -> Value {
     if (!Heap::is_map(args[0])) {
@@ -6922,9 +6980,7 @@ void VM::init_primitives() {
   }, 1, 1));
 
   // Structural Equality
-  def_global("equal?", heap.make_subr("equal?", [](VM &, uint32_t, Value *args) -> Value {
-    return Value::from_bool(values_equal(args[0], args[1]));
-  }, 2, 2));
+  def_global("equal?", heap.make_subr("equal?", subr_equal, 2, 2));
 
   def_global("memq", heap.make_subr("memq", [](VM &, uint32_t, Value *args) -> Value {
     Value item = args[0];

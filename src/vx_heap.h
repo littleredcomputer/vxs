@@ -525,9 +525,20 @@ struct ObjRatio : Obj {
 // index is rebuilt. map-delete! is rare; tombstones are the remedy if it
 // ever becomes hot.
 //
+// AN EQUAL? MAP, made by (make-map equal?), compares every key by equal?
+// instead: two lists or vectors with the same contents are one key, as in
+// SRFI 125's (make-hash-table equal?). Its index is the one hashed table,
+// on vxs_equal_hash. A key must not change while the map holds it, since
+// its hash would change under the index (SRFI 125 says the same); the map
+// copies a mutable string key, as above, but not the strings inside a list.
+//
 // WRITE ONLY THROUGH THE MEMBER FUNCTIONS. `entries` is public so the many
 // readers (printer, GC marker, AOT emitter, wasm bridge) can walk it, but a
 // write that bypasses set/erase/assign desynchronises the index.
+// equal? and a hash that agrees with it, defined in vx_vm.cpp.
+bool vxs_equal(Value a, Value b);
+uint64_t vxs_equal_hash(Value v);
+
 struct ObjMap : Obj {
   static constexpr ObjType TYPE_TAG = ObjType::Map;
   static constexpr size_t INDEX_THRESHOLD = 64;
@@ -584,14 +595,17 @@ struct ObjMap : Obj {
 
   // Two indexes, so that a keyword lookup takes the same path as before
   // strings were values: one hash table on raw bits, for every key but a
-  // string. A string key goes in its own table, on its characters. A view
+  // string. A string key goes in its own table, on its characters. A
+  // bignum or ratio goes in `hashed`, on its value; in an equal? map every
+  // key goes there, on vxs_equal_hash. A view
   // stays valid while its key is an entry: the entry keeps the string alive,
   // the collector never moves it, and an erase rebuilds both tables.
   std::vector<std::pair<Value, Value>> entries;
   std::unordered_map<uint64_t, uint32_t, KeyHash> index;      // raw key -> position
   std::unordered_map<std::string_view, uint32_t> strings;     // string key -> position
-  std::unordered_multimap<uint64_t, uint32_t> numbers;        // bignum or ratio hash -> position
+  std::unordered_multimap<uint64_t, uint32_t> hashed;         // value hash -> positions
   bool indexed = false;
+  bool by_equal = false;  // keys compare by equal?: see AN EQUAL? MAP
 
   inline ObjMap() : Obj(ObjType::Map) {}
   // Built THROUGH set, so a repeated key replaces in place rather than
@@ -608,6 +622,7 @@ struct ObjMap : Obj {
   // Position of key, or -1. A string key takes its own path, out of line,
   // so that this one stays what it was before strings were values.
   inline int64_t find(Value key) const {
+    if (by_equal) [[unlikely]] return find_equal(key);
     if (const ObjString *s = string_key(key)) [[unlikely]] return find_string(s);
     if (const Obj *n = number_key(key)) [[unlikely]] return find_number(n);
     if (indexed) {
@@ -634,7 +649,7 @@ struct ObjMap : Obj {
 
   [[gnu::noinline]] int64_t find_number(const Obj *n) const {
     if (indexed) {
-      auto [lo, hi] = numbers.equal_range(number_hash(n));
+      auto [lo, hi] = hashed.equal_range(number_hash(n));
       for (auto it = lo; it != hi; ++it) {
         const Obj *e = number_key(entries[it->second].first);
         if (e && number_equal(e, n)) return static_cast<int64_t>(it->second);
@@ -644,6 +659,20 @@ struct ObjMap : Obj {
     for (size_t i = 0; i < entries.size(); ++i) {
       const Obj *e = number_key(entries[i].first);
       if (e && number_equal(e, n)) return static_cast<int64_t>(i);
+    }
+    return -1;
+  }
+
+  [[gnu::noinline]] int64_t find_equal(Value key) const {
+    if (indexed) {
+      auto [lo, hi] = hashed.equal_range(vxs_equal_hash(key));
+      for (auto it = lo; it != hi; ++it) {
+        if (vxs_equal(entries[it->second].first, key)) return static_cast<int64_t>(it->second);
+      }
+      return -1;
+    }
+    for (size_t i = 0; i < entries.size(); ++i) {
+      if (vxs_equal(entries[i].first, key)) return static_cast<int64_t>(i);
     }
     return -1;
   }
@@ -680,10 +709,11 @@ struct ObjMap : Obj {
   // already duplicate-free, so its entries copy straight across.
   inline void assign(const ObjMap &src) {
     entries = src.entries;
+    by_equal = src.by_equal;
     indexed = false;
     index.clear();
     strings.clear();
-    numbers.clear();
+    hashed.clear();
     if (entries.size() >= INDEX_THRESHOLD) rebuild_index();
   }
 
@@ -697,18 +727,20 @@ struct ObjMap : Obj {
          + index.size() * (sizeof(uint64_t) + sizeof(uint32_t) + 2 * sizeof(void *))
          + strings.bucket_count() * sizeof(void *)
          + strings.size() * (sizeof(std::string_view) + sizeof(uint32_t) + 3 * sizeof(void *))
-         + numbers.bucket_count() * sizeof(void *)
-         + numbers.size() * (sizeof(uint64_t) + sizeof(uint32_t) + 2 * sizeof(void *));
+         + hashed.bucket_count() * sizeof(void *)
+         + hashed.size() * (sizeof(uint64_t) + sizeof(uint32_t) + 2 * sizeof(void *));
     }
     return n;
   }
 
 private:
   inline void add_to_index(Value key, uint32_t position) {
-    if (const ObjString *s = string_key(key)) {
+    if (by_equal) {
+      hashed.emplace(vxs_equal_hash(key), position);
+    } else if (const ObjString *s = string_key(key)) {
       strings.emplace(s->view(), position);
     } else if (const Obj *n = number_key(key)) {
-      numbers.emplace(number_hash(n), position);
+      hashed.emplace(number_hash(n), position);
     } else {
       index.emplace(key.raw, position);
     }
@@ -717,7 +749,7 @@ private:
   inline void rebuild_index() {
     index.clear();
     strings.clear();
-    numbers.clear();
+    hashed.clear();
     index.reserve(entries.size() * 2);
     for (size_t i = 0; i < entries.size(); ++i) {
       add_to_index(entries[i].first, static_cast<uint32_t>(i));

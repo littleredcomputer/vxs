@@ -1029,7 +1029,9 @@ wasm builds. Printed maps and emitted shader text would stop being
 reproducible.
 
 A **string** key compares by its characters, as `string=?` does, and every
-other key by **identity** (`eq?`). A keyword or a symbol is interned, so
+other key by **identity** (`eq?`). That is the default rule; a map made with
+`(make-map equal?)` compares every key by `equal?` instead (see "Maps keyed
+by `equal?`" below). A keyword or a symbol is interned, so
 identity is its equality, and its raw bits are its hash. That is sound
 because the collector never moves objects. See "Maps: string keys are
 values" below for why strings differ, and what a string key costs.
@@ -1120,8 +1122,8 @@ We rejected two other rules:
 - **Refuse a mutable key:** Python's rule for lists. Each key built at run
   time would need `string->immutable-string` by hand.
 
-A later step can let a map choose its key rule when it is made, the
-R7RS-large way (SRFI 125 hash tables over SRFI 128 comparators).
+A map can also compare its keys by `equal?`, chosen when it is made: see
+"Maps keyed by `equal?`" below.
 
 **`equal?` compares two maps by identity.** `(equal? {:a 1} {:a 1})` is
 `#f`, and so is `equal?` of two lists or vectors that hold such maps.
@@ -1180,6 +1182,46 @@ between the two rows is the cost of the copy:
 |---|---|---|---|
 | insert an immutable string, ns | 630–650 | 610–620 | 725–760 |
 | insert a mutable string, ns | 750–760 | 730–735 | 870–940 |
+
+### Maps keyed by `equal?`
+
+```scheme
+(make-map)            ; an empty map with the default rule, as {}
+(make-map equal?)     ; an empty map whose keys compare by equal?
+
+(define memo (make-map equal?))
+(map-set! memo '(* x (+ y 1)) 'simplified)
+(map-ref memo (list '* 'x (list '+ 'y 1)))   ; => simplified
+```
+
+In a map made with `(make-map equal?)`, two lists or vectors with the same
+contents are one key. This is SRFI 125's `(make-hash-table equal?)`, and it
+is what a memo table keyed by expressions needs. It is the same map in
+every other way: insertion order, the `map-*` procedures, `map-copy` (which
+keeps the rule), keyword-as-procedure lookup and printing.
+
+`equal?` is the only rule `make-map` takes beside the default. Any other
+argument is an error, `eqv?` included, because the default rule already
+compares numbers by value. A new rule would come with its own hash.
+
+The index hashes a key by walking what `equal?` walks: pairs, vectors,
+strings and bytes. A number hashes by value, and anything else, a map or a
+record for example, by identity, as `equal?` compares it. The walk stops
+after 256 nodes, so hashing a long key costs a bounded amount. Keys that
+agree on their first 256 nodes share a hash, and `equal?` tells them
+apart.
+
+⚠️ **A key must not change while the map holds it.** Its hash would change
+under the index, and the entry would be lost. SRFI 125 says the same. The
+map copies a mutable string key, as every map does, but it does not copy
+the pairs, vectors or strings inside a key.
+
+A lookup costs a hash and one `equal?` walk. On an arm64 Mac, a
+17-node expression key in a 1,000-entry map took about 160 ns per lookup,
+where an integer key in a default map took about 15 ns.
+
+`write` prints an `equal?` map as `{…}`, and reading that back gives a map
+with the default rule.
 
 ---
 
