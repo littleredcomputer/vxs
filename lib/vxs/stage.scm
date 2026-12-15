@@ -499,7 +499,7 @@
 ;; `stage` builds. Two forms, because two audiences:
 ;;
 ;;   INTERNAL (what stage returns) keeps the family symbol in a score, which
-;;   lib/gibbs.scm reads to recognise a conjugate pair -- (eq? (car dist)
+;;   lib/vxs/gibbs.scm reads to recognise a conjugate pair -- (eq? (car dist)
 ;;   'normal) -- and keeps a buffer as (name . view), the view being the live
 ;;   storage this VM owns.
 ;;

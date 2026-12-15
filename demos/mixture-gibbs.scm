@@ -11,7 +11,7 @@
 ;;; z each iteration -- so the likelihood reads mu[z[i]], a gather, and the
 ;;; means are the batched choice being sampled.
 ;;;
-;;; THE MEAN STEP IS HAND WRITTEN. lib/gibbs.scm refuses a batched choice
+;;; THE MEAN STEP IS HAND WRITTEN. lib/vxs/gibbs.scm refuses a batched choice
 ;;; ("a batched choice has no scalar conjugate update"), which is the other
 ;;; half of MANUAL.md's sentence about conjugacies that need an assignment.
 ;;; Extending it is a real feature and not on the path to a device.

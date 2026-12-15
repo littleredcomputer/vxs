@@ -33,8 +33,6 @@
 ;;; entry tax, so a helper the kernel could never have called is also one
 ;;; this cannot see into, and says so by name.
 
-(import (vxs stage) (vxs wgsl))
-
 ;;--- does an expression mention this address? ---------------------------
 ;; The cheap question, asked first everywhere below: an expression that
 ;; does not mention the address is a CONSTANT for this update, whatever

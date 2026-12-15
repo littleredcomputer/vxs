@@ -1,7 +1,7 @@
 ;;----------------------------------------------------------------------
 ;; Layer 27: conjugate structure, read from the staged IR
 ;;
-;; lib/gibbs.scm asks whether a model HAS a closed-form conditional at an
+;; lib/vxs/gibbs.scm asks whether a model HAS a closed-form conditional at an
 ;; address, and recovers its coefficients if it does. The claim under test
 ;; is that the answer is a PROOF FROM THE TEXT rather than an observation
 ;; of a run.
@@ -33,7 +33,7 @@
 
 (load "testcases/test_framework.scm")
 (import (vxs gen) (vxs stage) (vxs wgsl))
-(load "lib/gibbs.scm")
+(import (vxs gibbs))
 
 (test-suite "27_gibbs: conjugate structure from the IR")
 

@@ -1,7 +1,7 @@
 ;;; Random-walk Metropolis-Hastings over a staged log-joint.
 ;;;
 ;;; The rejuvenation half of the SMC pipeline, and the route to it that
-;;; needs no conjugacy. lib/gibbs.scm asks whether a model's conditional
+;;; needs no conjugacy. lib/vxs/gibbs.scm asks whether a model's conditional
 ;;; has a closed form and refuses when it has not; MH asks nothing of the
 ;;; model but its log-joint, which lib/vxs/stage.scm already produces for the
 ;;; VM and for a device. So every model that stages can be rejuvenated,
@@ -31,9 +31,6 @@
 ;;; way would replay the identical proposals — the exact hazard MANUAL
 ;;; section 4 warns about, and the one that would make a chain look busy
 ;;; while going nowhere.
-
-(import (vxs stage) (vxs wgsl))
-(import (vxs dist))
 
 ;;--- what MH moves ------------------------------------------------------
 ;; The SCALAR choices, in source order. A batched choice is not a latent

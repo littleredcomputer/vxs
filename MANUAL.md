@@ -2182,7 +2182,7 @@ never be checked against `assess`, and that check is the point.
 
 ## 5d. Rejuvenation: Metropolis-Hastings over a staged log-joint
 
-`lib/mh.scm` moves a particle's latents and keeps or discards the move on
+`lib/vxs/mh.scm` moves a particle's latents and keeps or discards the move on
 a log-joint ratio. It is the rejuvenation half of the SMC pipeline and the
 route to it that **asks nothing of the model but its log-joint** —
 [§5e](#5e-conjugate-structure-read-from-the-ir) refuses a model whose
@@ -2190,7 +2190,7 @@ conditional has no closed form, and this one does not care. Every model
 that stages can be rejuvenated.
 
 ```scheme
-(load "lib/mh.scm")
+(import (vxs mh))
 
 (staged-logjoint-fn! st 'logjoint)          ; => (a b c), the parameters
 (staged-mh-body st 'logjoint 'mhstep 'taken) ; => an expression ending in point
@@ -2240,7 +2240,7 @@ measurement, and the half this rests on.
 A chain cannot be compared against an expected value sample by sample —
 its correctness is a claim about what it converges to. So the subject is a
 model with one latent, whose conditional is therefore its posterior, and
-whose posterior `lib/gibbs.scm` gives in closed form. Twenty thousand
+whose posterior `lib/vxs/gibbs.scm` gives in closed form. Twenty thousand
 sweeps against a Normal(0, 2) prior and twelve observations land the mean
 within **4e-5 of a posterior standard deviation** and the spread within
 0.4%, at a 38% acceptance rate.
@@ -2951,7 +2951,7 @@ logging every transition, not more reading.
 
 #### ✅ `map` dropped a subr's result into the cons that stored it — **fixed**
 
-Found from the other end entirely. Pointing `lib/mh.scm` at the pendulum —
+Found from the other end entirely. Pointing `lib/vxs/mh.scm` at the pendulum —
 the first model on that branch whose latents are not polynomial — raised
 
 ```
@@ -3642,7 +3642,7 @@ does not need it and why n = 10,000 would.
 
 #### Conjugate structure reads from the IR; the kernel does not exist yet
 
-`lib/gibbs.scm` answers whether a model has a closed-form conditional at
+`lib/vxs/gibbs.scm` answers whether a model has a closed-form conditional at
 an address, and recovers its coefficients if it does. It reads the staged
 IR rather than the model source, because the IR is already normal form,
 and the whole reading is static — nothing is witnessed by running the

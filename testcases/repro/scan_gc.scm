@@ -37,7 +37,7 @@
 ;;; only from the interpreter's frame.
 
 (import (vxs gen) (vxs stage) (vxs wgsl))
-(load "lib/mh.scm")
+(import (vxs mh))
 
 (define-dual (rk4-theta (th :f32) (om :f32) (w :f32) (h :f32))
   (let* ((k1t om)                   (k1o (* (- 0.0 (* w w)) (sin th)))

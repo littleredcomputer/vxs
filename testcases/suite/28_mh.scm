@@ -1,8 +1,8 @@
 ;;----------------------------------------------------------------------
 ;; Layer 28: random-walk Metropolis-Hastings over a staged log-joint
 ;;
-;; lib/mh.scm is the rejuvenation half of the SMC pipeline, and the route
-;; to it that asks nothing of the model but a log-joint. lib/gibbs.scm
+;; lib/vxs/mh.scm is the rejuvenation half of the SMC pipeline, and the route
+;; to it that asks nothing of the model but a log-joint. lib/vxs/gibbs.scm
 ;; refuses a model whose conditional has no closed form; this one does
 ;; not care, so every model that stages can be rejuvenated.
 ;;
@@ -10,7 +10,7 @@
 ;; an expected value sample by sample, and its correctness is a statement
 ;; about what it converges to rather than about any one step. So the
 ;; subject here is a model with ONE latent, whose conditional is therefore
-;; its posterior, and whose posterior lib/gibbs.scm gives in closed form.
+;; its posterior, and whose posterior lib/vxs/gibbs.scm gives in closed form.
 ;; What the chain converges to is then checkable against a number rather
 ;; than against another chain.
 ;;
@@ -25,9 +25,9 @@
 (load "testcases/test_framework.scm")
 ;; mh.scm before gpu.scm: it loads stage.scm, which loads wgsl.scm and
 ;; resets the terminal table that wrangle.scm registers `point` into.
-(load "lib/mh.scm")
+(import (vxs mh))
 (import (vxs dist) (vxs gen) (vxs stage) (vxs wgsl))
-(load "lib/gibbs.scm")
+(import (vxs gibbs))
 (load "lib/gpu.scm")
 
 (test-suite "28_mh: random-walk MH over a staged log-joint")
