@@ -72,6 +72,13 @@
 (assert-true "one whose datum holds its own record stops, printed raw at the bottom"
              (contains-raw? (written (make-loop))))
 
+(define-record-type <said> (make-said s) said? (s said-s)
+  :write (lambda (r) (list 'said (said-s r) (number->string 7u)
+                           (call-with-output-string (lambda (p) (write "w" p))))))
+(assert-equal "display shows the datum's strings bare" "(said x 7u \"w\")" (displayed (make-said "x")))
+(assert-equal "while the write procedure's own write and number->string are write's"
+              "(said \"x\" \"7u\" \"\\\"w\\\"\")" (written (make-said "x")))
+
 ;; --- what the options refuse ------------------------------------------------
 (assert-true ":apply takes a procedure"
              (fails? (lambda () (eval '(define-record-type <x> (make-x) x? :apply 3)))))

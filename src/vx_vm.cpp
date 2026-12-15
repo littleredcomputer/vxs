@@ -94,7 +94,10 @@ bool VM::record_write_hook(Value v, Value &datum) const {
   const std::string last = last_error;
   const size_t frames = f ? f->frames.size() : 0, stack = f ? f->stack.size() : 0;
   const size_t handlers = f ? f->handlers.size() : 0, winders = f ? f->winders.size() : 0;
+  const bool was_display = display_mode;
+  display_mode = false;   // the procedure is code of its own, which may call write
   datum = self->call_value(w, 1, &v);
+  display_mode = was_display;
   if (f && f->state == Fiber::State::Error) {
     // A failed call leaves its frames on the fiber: put it back as it was,
     // running what the procedure left to clean up, as an escape would.
@@ -124,15 +127,16 @@ std::string VM::format_value(Value v) const {
   // An m31 element has no read syntax yet, so it writes as an object does.
   if (v.is_m31()) return "#<m31 " + std::to_string(v.as_m31()) + ">";
   if (v.is_machine()) {
-    if (v.is_u32()) return std::to_string(v.as_u32()) + "u";
-    if (v.is_i32()) return std::to_string(v.as_i32()) + "i32";
-    return format_float(v.as_f32()) + "f";
+    if (v.is_u32()) return std::to_string(v.as_u32()) + (display_mode ? "" : "u");
+    if (v.is_i32()) return std::to_string(v.as_i32()) + (display_mode ? "" : "i32");
+    return format_float(v.as_f32()) + (display_mode ? "" : "f");
   }
   if (v.is_double()) {
     return format_double(v.as_double());
   }
   if (v.is_char()) {
     char c = v.as_char();
+    if (display_mode) return std::string(1, c);
     if (c == ' ') return "#\\space";
     if (c == '\n') return "#\\newline";
     if (c == '\t') return "#\\tab";
@@ -212,6 +216,7 @@ std::string VM::format_value(Value v) const {
       }
       case ObjType::String: {
         ObjString *os = obj->as<ObjString>();
+        if (display_mode) return std::string(os->view());
         std::string s = "\"";
         for (char c : os->view()) {
           if (c == '"' || c == '\\') s += '\\';
@@ -377,18 +382,19 @@ std::string VM::format_value(Value v) const {
   return "#<unknown>";
 }
 
+// display is write with strings and characters as their contents,
+// wherever they appear (R7RS 6.13.3), and machine numbers without their
+// suffix: the printer's display_mode.
 void VM::display_value(Value v, std::ostream &os) const {
   if (Heap::is_string(v)) {
     os << v.as_ptr<ObjString>()->view();
-  } else if (v.is_char()) {
-    os << v.as_char();
-  } else if (v.is_machine()) {
-    // display drops the suffix, extending R7RS's write/display split.
-    const std::string s = format_value(v);
-    os << std::string_view(s).substr(0, s.size() - (v.is_i32() ? 3 : 1));
-  } else {
-    os << format_value(v);
+    return;
   }
+  const bool was = display_mode;
+  display_mode = true;
+  std::string s = format_value(v);
+  display_mode = was;
+  os << s;
 }
 
 //=============================================================================

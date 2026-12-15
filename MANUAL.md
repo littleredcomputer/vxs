@@ -3171,6 +3171,20 @@ vectors from Python's integers (37_m31.py), with exponents up to 200 bits
 and ratios whose parts reach 90 bits. The generated programs of `make test-backends` make
 and combine elements, so the interpreter, AOT and wasm agree on them.
 
+#### ✅ `display` quoted the strings inside a list — **fixed**
+
+`(display (list 1 "a" #\b))` printed `(1 "a" #\b)`. R7RS (6.13.3) has
+`display` write strings and characters as `write-string` and `write-char`
+would wherever they appear, so it is `(1 a b)`; the same goes for
+vectors and maps, and machine numbers lose their suffix inside them as
+they already did at the top. `display` is now the one printer in a
+display mode, which a record's `:write` procedure does not inherit: its
+own `write` and `number->string` are `write`'s.
+
+The classic `scheme` program displays a list of strings, and its golden
+output had recorded the quotes; it is corrected. Guarded in layers 10
+and 39.
+
 #### ⚠️ Open: found on short programs typed one line at a time
 
 These turned up when vxs ran short programs that people typed, one line at a time. Each one has a short repro.

@@ -229,4 +229,17 @@
               (call-with-output-string
                 (lambda (p) (write (list (integer->char 7) (integer->char 31) (integer->char 200)) p))))
 
+;; display writes strings and characters as their contents wherever they
+;; appear, not only at the top (R7RS 6.13.3), and machine numbers without
+;; their suffix. It used to quote a string inside a list.
+(define (shown x) (call-with-output-string (lambda (p) (display x p))))
+(assert-equal "display of a list shows its strings bare" "(1 a b)" (shown (list 1 "a" #\b)))
+(assert-equal "and of a vector" "[v c]" (shown (vector "v" #\c)))
+(assert-equal "and of a map" "{:k m}" (shown {:k "m"}))
+(assert-equal "nested" "((a) [b])" (shown (list (list "a") (vector "b"))))
+(assert-equal "machine numbers inside lose their suffix" "(2 -3 1.5)" (shown (list 2u -3i32 1.5f)))
+(assert-equal "a string's own quotes are its contents" "(say \"hi\")" (shown (list "say" "\"hi\"")))
+(assert-equal "write is as before" "(1 \"a\" #\\b 2u)"
+              (call-with-output-string (lambda (p) (write (list 1 "a" #\b 2u) p))))
+
 (suite-summary)

@@ -554,6 +554,11 @@ struct VM {
   // How deep the printer is in write procedures, so that one which prints
   // its own record cannot recurse forever.
   mutable int write_hook_depth = 0;
+  // Set while display formats a value: strings and characters anywhere
+  // in it print as their contents, and machine numbers without suffix
+  // (R7RS: as if by write-string and write-char). Cleared while a write
+  // procedure runs, since that is code of its own, which may call write.
+  mutable bool display_mode = false;
 
   // Field i of v's record type, or #f if v is no record or its type has
   // no descriptor.
