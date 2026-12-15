@@ -32,6 +32,7 @@
 ;;----------------------------------------------------------------------
 
 (load "testcases/test_framework.scm")
+(import (vxs gen) (vxs stage) (vxs wgsl))
 (load "lib/gibbs.scm")
 
 (test-suite "27_gibbs: conjugate structure from the IR")

@@ -26,12 +26,12 @@
 ;;; the regime that matters is the one inference actually visits. A sweep
 ;;; over implausible parameters would measure the wrong part of the range.
 
-;; lib/stage.scm FIRST. It loads lib/vxs/wgsl.scm, which resets the terminal
+;; lib/vxs/stage.scm FIRST. It loads lib/vxs/wgsl.scm, which resets the terminal
 ;; table, and lib/wrangle.scm registers `point` into that table when
 ;; lib/gpu.scm pulls it in. Loading these the other way round costs the
 ;; `point` terminal and the error names the operator rather than the
 ;; cause, so the order is worth stating rather than discovering twice.
-(load "lib/stage.scm")
+(import (vxs stage) (vxs gen) (vxs wgsl))
 (load "lib/gpu.scm")
 
 (define NPTS 32)
@@ -147,7 +147,7 @@
 ;; are what the oracle is evaluated at.
 ;;
 ;; The oracle is the f64 evaluation of the same IR — the more precise
-;; side, and so the one that says whether the device is right. lib/stage.scm
+;; side, and so the one that says whether the device is right. lib/vxs/stage.scm
 ;; also has `with-staged-f32`, which narrows the VM to the device's width;
 ;; it is not used here, because it was measured against a real device and
 ;; mispredicted it by nearly 2x. The device's arithmetic is the only

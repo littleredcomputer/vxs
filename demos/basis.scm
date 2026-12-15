@@ -26,6 +26,7 @@
 ;; re-runs lib/wrangle.scm, which puts the global scratch and shared
 ;; declarations back to a known state. A demo that skipped it would
 ;; inherit whatever the previously clicked demo declared.
+(import (vxs gen) (vxs wgsl))
 (load "lib/gpu.scm")
 (load "lib/curveplot.scm")
 

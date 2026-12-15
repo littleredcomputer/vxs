@@ -3,7 +3,7 @@
 ;;; The rejuvenation half of the SMC pipeline, and the route to it that
 ;;; needs no conjugacy. lib/gibbs.scm asks whether a model's conditional
 ;;; has a closed form and refuses when it has not; MH asks nothing of the
-;;; model but its log-joint, which lib/stage.scm already produces for the
+;;; model but its log-joint, which lib/vxs/stage.scm already produces for the
 ;;; VM and for a device. So every model that stages can be rejuvenated,
 ;;; whether or not anything can derive an update for it.
 ;;;
@@ -32,7 +32,7 @@
 ;;; section 4 warns about, and the one that would make a chain look busy
 ;;; while going nowhere.
 
-(load "lib/stage.scm")
+(import (vxs stage) (vxs wgsl))
 (import (vxs dist))
 
 ;;--- what MH moves ------------------------------------------------------
@@ -47,7 +47,7 @@
           (else (loop (cdr cs) acc)))))
 
 ;; The names those addresses carry in the kernel — the same mapping
-;; lib/stage.scm uses when it emits them, because they have to agree.
+;; lib/vxs/stage.scm uses when it emits them, because they have to agree.
 (define (staged-scalar-names st)
   (map (lambda (a) (string->symbol (keyword->string a))) (staged-scalar-addrs st)))
 

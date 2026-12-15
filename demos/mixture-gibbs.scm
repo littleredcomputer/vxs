@@ -25,7 +25,7 @@
 ;;; is the finding: a Gibbs assignment step wants the likelihood's SUMMAND
 ;;; for every (i, k), unreduced, where the IR says "sum over i".
 
-(load "lib/stage.scm")
+(import (vxs stage) (vxs gen))
 (import (vxs dist))
 
 ;;--- the problem --------------------------------------------------------

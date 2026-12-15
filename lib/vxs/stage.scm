@@ -24,8 +24,6 @@
 ;;; cannot stage is not broken, it just stays on the fiber path, which is
 ;;; the general case and remains the oracle.
 
-(import (vxs gen))
-(import (vxs wgsl))
 
 ;;--- the intermediate form ----------------------------------------------
 ;; A plain datum, deliberately: it is a format, not an object, so
@@ -572,12 +570,10 @@
 ;; keep an f64 intermediate the device has not got. So what survives this
 ;; is that residue, plus the few ULP a device's own `log` and `exp` are
 ;; permitted to differ by — never the accumulation, which the IR owns.
-(define staged-f32? #f)
+(define staged-f32? (make-parameter #f))
 
 (defmacro (with-staged-f32 . body)
-  `(let ((was# staged-f32?))
-     (set! staged-f32? #t)
-     (unwind-protect (begin ,@body) (set! staged-f32? was#))))
+  `(parameterize (((@@ (vxs stage) staged-f32?) #t)) ,@body))
 
 ;; One reused four-byte slot. Writing a number into an f32 view and
 ;; reading it back IS the rounding — there is no separate primitive, and a
@@ -586,7 +582,7 @@
   (let ((b (make-bytes 4))) (bytes-seal! b) (bytes-view b :f32)))
 
 (define (sf32 x)
-  (if staged-f32?
+  (if (staged-f32?)
       (begin (view-set! staged-f32-slot 0 x) (view-ref staged-f32-slot 0))
       x))
 
@@ -793,7 +789,7 @@
        ;; The device's bounded fold. Its index is :u32 — an address, not a
        ;; quantity — which is why nothing below ever uses it as a number.
        (let ((body (kernel-term (cadddr t) (acc-deeper acc))))
-         (if staged-blocked?
+         (if (staged-blocked?)
              (kernel-blocked-sum (cadr t) (caddr t) body acc)
              (list 'fold-i (cadr t) 0.0 (list (caddr t) acc)
                    (list '+ acc body)))))
@@ -849,12 +845,10 @@
 ;; where a scan nested inside a fold may already be using the bundle
 ;; machinery. The four chains are independent, so this may well be the
 ;; faster form too — unmeasured.
-(define staged-blocked? #f)
+(define staged-blocked? (make-parameter #f))
 
 (defmacro (with-staged-blocked . body)
-  `(let ((was# staged-blocked?))
-     (set! staged-blocked? #t)
-     (unwind-protect (begin ,@body) (set! staged-blocked? was#))))
+  `(parameterize (((@@ (vxs stage) staged-blocked?) #t)) ,@body))
 
 ;; The fold is let-bound because its four lanes must be mentioned four
 ;; times, and mentioning the fold itself would emit the loop four times.

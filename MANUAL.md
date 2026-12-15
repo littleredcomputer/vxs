@@ -2015,7 +2015,7 @@ handed the source and kept it, so the cost is proportional to the length
 of the model text, and the reading happens once whatever N and K are.
 
 ```scheme
-(load "lib/stage.scm")
+(import (vxs stage))
 
 (define-dual (curve-elem (x :f32) (a :f32) (b :f32) (c :f32))
   (+ (* a x x) (* b x) c))
@@ -2544,7 +2544,7 @@ shadows a parameter and references it: in
 `(let ((sigma 2.0) (z (/ x sigma))) …)` with `sigma` a parameter, the
 device's `z` divides by 2.0 and the host's by the parameter. Both run.
 
-lib/stage.scm had the same divergence against the fiber path and now
+lib/vxs/stage.scm had the same divergence against the fiber path and now
 stages `let` in parallel (layer 24 pins both semantics). The kernel
 compiler cannot simply follow, because sequential `let` is documented
 behaviour that hand-written kernels may rely on. The candidate fix is
@@ -3031,7 +3031,7 @@ compiles a sub-expression without the reset, and the terminal uses it; the
 property the reset exists for still holds, one level up, per **kernel**
 rather than per argument.
 
-And `lib/stage.scm` handed every staged fold the same base name, so two
+And `lib/vxs/stage.scm` handed every staged fold the same base name, so two
 staged folds collided regardless. A staged accumulator is now named for
 what it accumulates — `acc_ys` — which is distinct by construction where
 the addresses differ, and reads better besides: the emitted text says
@@ -3637,7 +3637,7 @@ device's arithmetic is the only reliable statement about the device's
 arithmetic. Emulating f32 on the host to tighten the comparison would
 inherit exactly that error.
 
-Blocked summation is **off by default**: see `lib/stage.scm` on why n = 32
+Blocked summation is **off by default**: see `lib/vxs/stage.scm` on why n = 32
 does not need it and why n = 10,000 would.
 
 #### Conjugate structure reads from the IR; the kernel does not exist yet

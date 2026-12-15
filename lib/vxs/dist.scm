@@ -232,7 +232,7 @@
 ;; it as per-invocation private state on the device, so the two genuinely
 ;; have different signatures. logpdf-gamma and logpdf-beta cannot either —
 ;; they need lgamma, which WGSL does not have. Those absences are exactly
-;; what lib/stage.scm refuses a model for, by name.
+;; what lib/vxs/stage.scm refuses a model for, by name.
 
 (define-dual (logpdf-normal (v :f32) (loc :f32) (scale :f32))
   (let* ((d (/ v scale))
@@ -390,7 +390,7 @@
 ;;
 ;; Two of the four reach the device and two do not, and the split is the
 ;; same one as everywhere else here: laplace and cauchy have scores that
-;; are ordinary arithmetic, so they are duals and lib/stage.scm lists
+;; are ordinary arithmetic, so they are duals and lib/vxs/stage.scm lists
 ;; them. categorical needs a buffer read and dirichlet needs lgamma, so
 ;; they stay on the fiber path and a model using them is refused by name.
 

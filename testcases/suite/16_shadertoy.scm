@@ -17,6 +17,7 @@
 ;;----------------------------------------------------------------------
 
 (load "testcases/test_framework.scm")
+(import (vxs wgsl))
 (load "lib/shadertoy.scm")
 
 (test-suite "16_shadertoy: fullscreen fragment harness")

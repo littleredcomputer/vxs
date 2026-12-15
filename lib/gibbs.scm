@@ -5,7 +5,7 @@
 ;;; file answers the prior question: does the model, as written, HAVE that
 ;;; form at this address — and if so, what are its coefficients.
 ;;;
-;;; It reads lib/stage.scm's IR rather than the model's source, because the
+;;; It reads lib/vxs/stage.scm's IR rather than the model's source, because the
 ;;; IR is already normal form: names resolved, parameters folded to
 ;;; literals, `(choice a)` distinguished from `(data xs j)`, and the terms
 ;;; flattened to summands in source order. The structural question is a
@@ -33,7 +33,7 @@
 ;;; entry tax, so a helper the kernel could never have called is also one
 ;;; this cannot see into, and says so by name.
 
-(load "lib/stage.scm")
+(import (vxs stage) (vxs wgsl))
 
 ;;--- does an expression mention this address? ---------------------------
 ;; The cheap question, asked first everywhere below: an expression that

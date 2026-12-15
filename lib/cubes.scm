@@ -33,6 +33,7 @@
 ;; not need, and the reason VEX has @orient and @up at all.
 ;;----------------------------------------------------------------------
 
+(import (vxs wgsl))
 (load "lib/points.scm")
 ;; For scratch-attrs: the renderer recognises a declared `pose` attribute
 ;; and reads it from the same buffer the kernel writes.

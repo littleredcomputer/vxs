@@ -18,6 +18,7 @@
 ;;----------------------------------------------------------------------
 
 (load "testcases/test_framework.scm")
+(import (vxs gen) (vxs stage) (vxs wgsl))
 (load "lib/curveplot.scm")
 
 (test-suite "26_curveplot: the picture follows the curve")

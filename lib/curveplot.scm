@@ -20,7 +20,7 @@
 ;;; pixels rather than in plot units.
 
 (load "lib/gpu.scm")
-(load "lib/stage.scm")
+(import (vxs stage) (vxs gen) (vxs wgsl))
 
 ;;--- what the kernel is told --------------------------------------------
 ;; One shared region per parameter, NDRAW entries each, plus the truth.

@@ -7,8 +7,8 @@
 ;;; SYMPTOM
 ;;;   [stage "unbound index" th]   (or om)
 ;;;
-;;; raised from lib/stage.scm's `staged-value`, which means (assq 'th idx)
-;;; returned #f for an `idx` that lib/stage.scm's scan-over branch had just
+;;; raised from lib/vxs/stage.scm's `staged-value`, which means (assq 'th idx)
+;;; returned #f for an `idx` that lib/vxs/stage.scm's scan-over branch had just
 ;;; built and was still using. A live association list became unreachable.
 ;;;
 ;;; WHY IT LOOKS LIKE THE COLLECTOR RATHER THAN THE READER
@@ -26,7 +26,7 @@
 ;;; compares it against assess bit-for-bit — four times, at four fixed
 ;;; values of w. Four calls never allocate enough to collect.
 ;;;
-;;; WHERE TO LOOK. lib/stage.scm's scan-over branch builds
+;;; WHERE TO LOOK. lib/vxs/stage.scm's scan-over branch builds
 ;;;
 ;;;   (cons (cons name j) (map cons names s))
 ;;;
@@ -36,6 +36,7 @@
 ;;; a collection is very likely to land inside one — with that alist live
 ;;; only from the interpreter's frame.
 
+(import (vxs gen) (vxs stage) (vxs wgsl))
 (load "lib/mh.scm")
 
 (define-dual (rk4-theta (th :f32) (om :f32) (w :f32) (h :f32))

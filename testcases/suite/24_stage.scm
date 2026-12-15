@@ -1,7 +1,7 @@
 ;;----------------------------------------------------------------------
 ;; Layer 24: staging — a model read rather than run
 ;;
-;; lib/stage.scm turns a model's SOURCE into a description of its
+;; lib/vxs/stage.scm turns a model's SOURCE into a description of its
 ;; log-joint, which two backends consume: one evaluates it on the VM, the
 ;; other emits kernel code. The load-bearing claim is that the reading did
 ;; not change the meaning, and the only way to know that is to compare the
@@ -20,7 +20,7 @@
 ;;----------------------------------------------------------------------
 
 (load "testcases/test_framework.scm")
-(load "lib/stage.scm")
+(import (vxs stage) (vxs gen) (vxs wgsl))
 (import (vxs dist))
 
 (test-suite "24_stage: staging a model from its source")
@@ -210,7 +210,7 @@
 
 ;; Beta and gamma were the standing examples of a family with no device
 ;; score, both for want of an lgamma. lib/vxs/dist.scm's lgamma-lanczos made
-;; them stage without a line changing in lib/stage.scm, because nothing
+;; them stage without a line changing in lib/vxs/stage.scm, because nothing
 ;; listed them -- which is the property those tests were really about.
 (define-gen (uses-beta) (at :p (beta 2.0 3.0)))
 (assert-true "beta stages now that its score is a dual"
@@ -377,16 +377,16 @@
 ;; multiplies and logpdf-normal's subexpressions still run in f64 and are
 ;; rounded only on the way out.
 
-(assert-true "strict f32 is off unless asked for" (not staged-f32?))
+(assert-true "strict f32 is off unless asked for" (not (staged-f32?)))
 
 (assert-true "and the form restores the flag"
-             (begin (with-staged-f32 1) (not staged-f32?)))
+             (begin (with-staged-f32 1) (not (staged-f32?))))
 
 ;; unwind-protect, not a plain begin: a raising body must not leave the
 ;; oracle silently narrowed for everything that runs after it.
 (assert-true "even when the body raises"
              (begin (guard (e (#t #f)) (with-staged-f32 (error 'stage "boom")))
-                    (not staged-f32?)))
+                    (not (staged-f32?))))
 
 ;; That the mode DOES something, stated on a value whose f32 form is not
 ;; its f64 form. Asserting that a log-joint moves would be brittle; this
@@ -406,9 +406,9 @@
 ;; because (t - sum) - y is algebraically zero. There is nothing here for
 ;; an optimiser to cancel.
 
-(assert-true "blocked is off unless asked for" (not staged-blocked?))
+(assert-true "blocked is off unless asked for" (not (staged-blocked?)))
 (assert-true "and the form restores the flag"
-             (begin (with-staged-blocked 1) (not staged-blocked?)))
+             (begin (with-staged-blocked 1) (not (staged-blocked?))))
 
 (assert-true "the plain fold starts from a scalar zero"
              (equal? 0.0 (caddr (list-ref (staged-kernel st) 4))))

@@ -74,7 +74,7 @@
 ;;
 ;; `gamma` is a family here and is NOT stageable, which is the ragged
 ;; coverage working rather than an oversight: its score needs lgamma,
-;; which WGSL has not got, so lib/stage.scm refuses a model using it by
+;; which WGSL has not got, so lib/vxs/stage.scm refuses a model using it by
 ;; name and the model stays on the fiber path.
 (define normal  (distribution 'normal  random-normal  logpdf-normal  fill-normal!  logpdf-sum-normal))
 (define uniform (distribution 'uniform random-uniform logpdf-uniform fill-uniform! logpdf-sum-uniform))
@@ -89,7 +89,7 @@
 (define beta    (distribution 'beta    random-beta    logpdf-beta    fill-beta!    logpdf-sum-beta))
 
 ;; The four that are not ports of lib/stat.wgsl. Laplace and cauchy have
-;; ordinary-arithmetic scores, so they are duals and lib/stage.scm stages
+;; ordinary-arithmetic scores, so they are duals and lib/vxs/stage.scm stages
 ;; them; categorical and dirichlet do not reach the device and a model
 ;; using them is refused by name rather than silently left out.
 (define laplace (distribution 'laplace random-laplace logpdf-laplace

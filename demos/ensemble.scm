@@ -51,7 +51,7 @@
 ;;; Seven of the ten demos already did this; these two relied on declaring
 ;;; everything themselves, which works until one of them does not.
 (load "lib/gpu.scm")
-(import (vxs dist))
+(import (vxs dist) (vxs wgsl))
 
 
 (define NACTORS 96)
