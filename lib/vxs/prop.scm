@@ -24,15 +24,15 @@
 ;;; the first case that failed. testcases/test_framework.scm builds for-all
 ;;; on it.
 
-(import (vxs gen))
 
 ;;--- settings -----------------------------------------------------------
 ;; Hypothesis's max_examples, and a seed. Each case draws from the Threefry
 ;; stream (seed, case number), so a failure is reproduced by its seed and
-;; case number alone.
+;; case number alone. Parameters, so a driver sets them around what it
+;; runs: (parameterize ((prop-seed 3) (prop-examples 2000)) ...).
 
-(define-once prop-examples 100)
-(define-once prop-seed 0)
+(define prop-examples (make-parameter 100))
+(define prop-seed (make-parameter 0))
 
 ;;--- exact distributions ------------------------------------------------
 ;; lib/vxs/dist.scm's families are real-valued, most of them f32 duals for the
@@ -382,7 +382,7 @@
           (loop (cdr keys)
                 (if (choice? v) acc (walk v (append path (list (car keys))) acc)))))))))
 
-(define-once prop-shrink-budget 5000)  ; property calls, at most, per failure
+(define prop-shrink-budget (make-parameter 5000))  ; property calls, at most, per failure
 
 ;; (shrink g tr outcome make-k property many): the smallest failing trace
 ;; reachable from tr, and its outcome, as (trace . outcome). make-k gives
@@ -391,7 +391,7 @@
   (let ((best tr) (best-outcome outcome) (calls 0))
     ;; Replay an edited trace; keep it if it fails and is smaller.
     (define (try! edited)
-      (and (< calls prop-shrink-budget)
+      (and (< calls (prop-shrink-budget))
            (begin
              (set! calls (+ calls 1))
              (let* ((t (gf-driver g (prop-stepper edited (make-k) #t)))
@@ -445,7 +445,7 @@
          (trace-choices best))
         improved))
     (let loop ()
-      (if (and (< calls prop-shrink-budget)
+      (if (and (< calls (prop-shrink-budget))
                (let* ((d (delete-pass!)) (m (minimize-pass!))) (or d m)))
           (loop)))
     (cons best best-outcome)))
@@ -471,12 +471,12 @@
                   (else gen))))
     (let loop ((i 0) (passed 0) (rejected 0))
       (cond
-       ((>= passed prop-examples) 'holds)
+       ((>= passed (prop-examples)) 'holds)
        ;; Hypothesis's filter_too_much health check.
-       ((> rejected (* 10 prop-examples))
+       ((> rejected (* 10 (prop-examples)))
         (list 'too-many-rejected (list 'passed passed) (list 'rejected rejected)))
        (else
-        (let* ((tr (prop-case g prop-seed i))
+        (let* ((tr (prop-case g (prop-seed) i))
                (v (map-ref tr :retval))
                (args (if many v (list v)))
                (outcome (prop-outcome property args)))
@@ -484,10 +484,10 @@
             ((holds) (loop (+ i 1) (+ passed 1) rejected))
             ((rejected) (loop (+ i 1) passed (+ rejected 1)))
             (else
-             (let* ((small (shrink g tr outcome (lambda () (rng-make 0 prop-seed i)) property many))
+             (let* ((small (shrink g tr outcome (lambda () (rng-make 0 (prop-seed) i)) property many))
                     (sv (map-ref (car small) :retval)))
                (list 'falsified
-                     (list 'seed prop-seed 'case i)
+                     (list 'seed (prop-seed) 'case i)
                      (cons 'args (if many sv (list sv)))
                      (cdr small)
                      (cons 'unshrunk args)

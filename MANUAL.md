@@ -2264,10 +2264,10 @@ affordable. Not done because a joint chain is the smaller correct thing.
 
 ## 5e. Property testing: a test case is a trace
 
-`lib/prop.scm` checks that a property holds over generated cases.
+`(vxs prop)` checks that a property holds over generated cases.
 
 ```scheme
-(load "lib/prop.scm")
+(import (vxs prop))
 
 ;; fold-binary is layer 32's: (op (op (op init x0) x1) ...)
 (for-all "n-ary * is folded binary *, exactly" (list-of integer 0 6)
@@ -2338,8 +2338,15 @@ first found.
 
 Each case draws from the Threefry stream (`prop-seed`, case number), so
 the seed and the case number reproduce it. `prop-examples` (default 100)
-and `prop-seed` (default 0) are `define-once`, so a driver sets them
-before loading the library. `make test` runs layer 32 at the defaults, and layer 33 tests the engine;
+and `prop-seed` (default 0) are parameters, so a driver sets them around
+what it runs:
+
+```scheme
+(parameterize ((prop-seed 3) (prop-examples 2000))
+  (load "testcases/suite/32_number_properties.scm"))
+```
+
+`make test` runs layer 32 at the defaults, and layer 33 tests the engine;
 `make test-props` runs it on 2000 cases under each of five more seeds
 (`testcases/run_props.scm`), about 330,000 cases in 17 seconds.
 

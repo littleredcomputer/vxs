@@ -3,7 +3,7 @@
 ;; testcases/test_backends.js, which starts this and runs the back ends.
 ;;
 ;; This side generates the programs (testcases/programs.scm) and shrinks a
-;; failing one, with lib/prop.scm's falsify; node runs each program three
+;; failing one, with lib/vxs/prop.scm's falsify; node runs each program three
 ;; ways and says whether they agreed. They talk over this process's stdin
 ;; and stdout, a line at a time:
 ;;
@@ -18,7 +18,6 @@
 ;; newlines into it as they are.
 ;;----------------------------------------------------------------------
 
-(define prop-shrink-budget 300)   ; each call is an AOT compile, ~0.5 s
 (load "testcases/programs.scm")
 
 (define (ask! message)
@@ -29,8 +28,6 @@
 
 (define config (ask! "ready"))
 (define program-path (car config))
-(set! prop-seed (cadr config))
-(set! prop-examples (caddr config))
 
 (define (text x) (call-with-output-string (lambda (p) (write x p))))
 
@@ -57,7 +54,11 @@
           ((eq? verdict 'rejected) (assume #f))
           (else (error (string-append "back ends differ: " verdict))))))
 
-(define result (falsify program agree?))
+(define result
+  (parameterize ((prop-seed (cadr config))
+                 (prop-examples (caddr config))
+                 (prop-shrink-budget 300))   ; each call is an AOT compile, ~0.5 s
+    (falsify program agree?)))
 
 (if (and (pair? result) (eq? (car result) 'falsified))
     (begin

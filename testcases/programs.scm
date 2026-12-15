@@ -4,7 +4,7 @@
 ;; print the same thing.
 ;;
 ;; A program is a generative function's value, like any case of
-;; lib/prop.scm, so a failing one shrinks like any other: forms are deleted,
+;; lib/vxs/prop.scm, so a failing one shrinks like any other: forms are deleted,
 ;; and every choice moves toward its simplest value. Choice 0 is always the
 ;; simplest production, a literal, so a shrunk expression is as near to
 ;; literals as the failure allows.
@@ -15,7 +15,7 @@
 ;; (a divisor of exact 0, (exact +inf.0)), and the back ends must agree on
 ;; those too.
 ;;
-;; The literals come from lib/prop.scm's generators, so they lean toward
+;; The literals come from lib/vxs/prop.scm's generators, so they lean toward
 ;; the edges: bignums, ratios, signed zeros, the infinities, NaN,
 ;; subnormals. That matters most for AOT, which rebuilds every constant
 ;; from C++ source, and for wasm, a 32-bit platform with its own libc.
@@ -35,7 +35,7 @@
 ;; string, which a NUL would end.
 ;;----------------------------------------------------------------------
 
-(load "lib/prop.scm")
+(import (vxs prop) (vxs gen))
 
 (define expression-depth 4)
 

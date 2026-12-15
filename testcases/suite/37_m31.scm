@@ -13,7 +13,7 @@
 ;; 37_m31.py, whose oracle is Python's integers.
 ;;----------------------------------------------------------------------
 
-(load "lib/prop.scm")
+(import (vxs prop))
 
 (test-suite "37_m31: the field of order 2^31 - 1")
 

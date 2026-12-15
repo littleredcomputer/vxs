@@ -2,7 +2,7 @@
 ;; Layer 32: properties of the numeric tower
 ;;
 ;; Each for-all states something R7RS, or a recorded vxs decision,
-;; requires of every case, and lib/prop.scm draws prop-examples cases
+;; requires of every case, and lib/vxs/prop.scm draws prop-examples cases
 ;; leaning toward the edges: small integers, plus or minus 2 around 2^31,
 ;; 2^47, 2^53 and 2^63, bignums of up to 256 bits, signed zeros, the
 ;; infinities, NaN and subnormals. The first property here would have found
@@ -12,7 +12,7 @@
 ;; arguments, and the choices that made them.
 ;;----------------------------------------------------------------------
 
-(load "lib/prop.scm")
+(import (vxs prop))
 
 (test-suite "32_number_properties: the numeric tower, by generated cases")
 

@@ -53,10 +53,13 @@
 
 ;; (for-all name generator property): the property holds for every case
 ;; the generator makes, prop-examples of them. Built on falsify, from
-;; lib/prop.scm, which a layer using this loads; a failure shows the case's
+;; (vxs prop), which a layer using this imports; a failure shows the case's
 ;; seed and number, its arguments, what went wrong, and its choices.
+;;
+;; @@ because this compiles before any layer has imported (vxs prop), and
+;; @ would need it loaded now. @@ is resolved when it runs.
 (define (for-all name gen property)
-  (assert-equal name 'holds (falsify gen property)))
+  (assert-equal name 'holds ((@@ (vxs prop) falsify) gen property)))
 
 (define (suite-summary)
   (display "─── Suite Result: ")

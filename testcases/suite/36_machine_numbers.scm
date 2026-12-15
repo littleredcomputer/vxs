@@ -19,7 +19,7 @@
 ;; fractions: an f32 result is checked by its exact value.
 ;;----------------------------------------------------------------------
 
-(load "lib/prop.scm")
+(import (vxs prop))
 
 (test-suite "36_machine_numbers: u32, i32 and f32")
 
