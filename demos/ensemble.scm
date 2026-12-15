@@ -427,7 +427,7 @@
                   (- 0.85 (* 0.68 hot)))))
 
 ;;; --- the expansion, in Scheme --------------------------------------
-;;; No WGSL text. lib/wgsl.scm compiles this and type-checks it first, so
+;;; No WGSL text. lib/vxs/wgsl.scm compiles this and type-checks it first, so
 ;;; mixing a vec2 with a vec3, or handing an attribute the wrong type, is
 ;;; an error HERE with the form in hand rather than a shader compile log
 ;;; naming a line of generated text.

@@ -1,7 +1,7 @@
 ;;----------------------------------------------------------------------
 ;; Layer 13: Threefry-4x32 counter-based RNG
 ;;
-;; The implementation is in lib/threefry.scm. This file is what makes it
+;; The implementation is in lib/vxs/threefry.scm. This file is what makes it
 ;; trustworthy: the known-answer vectors published with the Random123
 ;; distribution, carried here VERBATIM IN HEX so they can be compared
 ;; against that file by eye. Both sides of every KAT assertion are hex
@@ -19,7 +19,7 @@
 ;;----------------------------------------------------------------------
 
 (load "testcases/test_framework.scm")
-(load "lib/threefry.scm")
+(import (vxs threefry))
 
 (test-suite "13_threefry: counter-based RNG against published vectors")
 

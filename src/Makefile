@@ -22,7 +22,7 @@ EMCC            = $(shell which em++ 2>/dev/null || echo $(EMSDK_DIR)/em++)
 # STACK_OVERFLOW_CHECK=2: every stack-pointer move is bounds-checked, so an
 # overrun of the 64 KB wasm stack aborts on the spot with "stack overflow"
 # instead of silently corrupting memory, found later as "memory access out
-# of bounds". That is how the watch-mode bug (lib/wgsl.scm passed 64 KB,
+# of bounds". That is how the watch-mode bug (lib/vxs/wgsl.scm passed 64 KB,
 # copied onto the stack by cwrap 'string') presented for two and a half
 # months. Level 1 is not enough: it only checks a cookie on return to JS,
 # and that bug crashed before returning. Measured cost of 2: about 2%.

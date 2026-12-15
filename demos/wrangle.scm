@@ -25,7 +25,7 @@
 ;;; is what the distribution actually determines.
 ;;;
 ;;; Randomness is Threefry, addressed by POINT NUMBER — the same generator
-;;; lib/threefry.scm runs on the host, checked against the same published
+;;; lib/vxs/threefry.scm runs on the host, checked against the same published
 ;;; vectors. A draw is a pure function of (index, seed) rather than a
 ;;; position in a stream, so re-running the kernel every frame reproduces
 ;;; the identical cloud instead of making it flicker.

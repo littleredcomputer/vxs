@@ -1,7 +1,7 @@
 ;;----------------------------------------------------------------------
 ;; The browser driver for kernel shaders
 ;;
-;; lib/wgsl.scm compiles a kernel; lib/shadertoy.scm wraps it in a
+;; lib/vxs/wgsl.scm compiles a kernel; lib/shadertoy.scm wraps it in a
 ;; fullscreen shader; this file runs the result. It is the only one of the
 ;; three that needs a host — request-adapter and gpu-run-kernel! exist in
 ;; the wasm build and nowhere else — which is why it is a separate file and

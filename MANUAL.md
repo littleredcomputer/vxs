@@ -1021,7 +1021,7 @@ is **O(1)**: an index beside the ordered entries finds a key's position.
 This is how JavaScript's `Map`, V8's ordered hash tables and CPython's
 `dict` are built.
 
-The order is load-bearing, not a nicety. `lib/wgsl.scm` emits its
+The order is load-bearing, not a nicety. `lib/vxs/wgsl.scm` emits its
 definitions in insertion order because WGSL has no forward declarations.
 More broadly, an unordered map iterates in hash order, and here that means
 **address** order, which changes between runs and between the native and
@@ -1471,7 +1471,7 @@ Common Lisp's `defvar`, under a name that says what it does: bind only if
 unbound, so re-running the file preserves the value.
 
 ```scheme
-(define-once wgsl-signatures {})   ; a registry other files write into
+(define-once registry {})   ; a table other files write into
 ```
 
 The problem it names: `load` is textual inclusion with re-execution, and
@@ -1911,7 +1911,7 @@ polynomials in f32 and the host in f64 — so samplers agree to about f32
 precision. A larger discrepancy is a bug; a last-few-bits one is
 arithmetic.
 
-⚠️ `lib/threefry.scm`'s `u32->unit` divides by 2³². That is a **different
+⚠️ `lib/vxs/threefry.scm`'s `u32->unit` divides by 2³². That is a **different
 number** from `rng-unit!`, and using it where you meant a device-matching
 draw is silent.
 
@@ -1950,7 +1950,7 @@ remains an additive change rather than a rewrite.
 | `rng-fill-normal!` (native) | **50 M/s** |
 | `rng-unit!` in a Scheme loop | 9.9 M/s |
 | normals in a Scheme loop, native `erfc` | 3.9 M/s |
-| Threefry in Scheme (`lib/threefry.scm`) | 0.55 M/s |
+| Threefry in Scheme (`lib/vxs/threefry.scm`) | 0.55 M/s |
 | normals with `erfc` in bytecode too | 0.51 M/s |
 
 `erfc`, `inv-erfc` and `inv-erf` are native as well. Every normal is
@@ -2148,7 +2148,7 @@ from a `vec2` up to a `mat4x4`, and the packing is arithmetic rather than
 a table: element *k* lives at column *k*/4, row *k*%4.
 
 A matrix here is a state **bundle**, not linear algebra. That is why
-`lib/wgsl.scm` exposes a constructor and `mat-col` and no matrix
+`lib/vxs/wgsl.scm` exposes a constructor and `mat-col` and no matrix
 multiply: the operation exists in WGSL, means nothing for a bundle of
 state, and a checker that accepted `(* state1 state2)` would be accepting
 an expression with a type and no meaning. It is the move `:quat` already
@@ -3013,7 +3013,7 @@ compiles and the first reader silently gets the second fold's value.
 
 Two causes, and both had to go.
 
-`lib/wgsl.scm` already gensyms an accumulator from the name the `fold-i`
+`lib/vxs/wgsl.scm` already gensyms an accumulator from the name the `fold-i`
 form gives it, so two hand-written folds called `acc` and `tot` always
 coexisted. But `wgsl-compile` resets the name counter — deliberately, so
 emitted text depends only on the expression and is comparable by string in
@@ -3096,7 +3096,7 @@ identity of the 64 bits. `equal?` follows a list's cdr in a loop, and
 compares bytevectors.
 
 The lax `equal?` had been hiding two primitives that returned an integer
-as a flonum: `rng-u32!`, whose draws lib/threefry.scm gives as exact, and
+as a flonum: `rng-u32!`, whose draws lib/vxs/threefry.scm gives as exact, and
 the counters of `vm-stats`. Both are exact now. `equal?` on two maps is
 still identity (below). Guarded in layer 30.
 
@@ -3225,7 +3225,7 @@ Measured before the change with an instrumented build, a whole flonum
 was used as an index only by the tests of this very rule. R7RS asks for an exact integer, and now so does vxs: `1.0` is a
 contract violation, and so is `1/2`. A vector as a procedure is a table
 from exact integers, so `([10 20 30] 1.0)` gives the default, as a map
-gives for a missing key. The kernel compiler (lib/wgsl.scm) agrees: a
+gives for a missing key. The kernel compiler (lib/vxs/wgsl.scm) agrees: a
 column, a `fold-i` bound or a shared-memory length must be an exact
 integer literal, where `2.0` used to come out as WGSL that did not
 compile (`2.0u`).
@@ -3419,7 +3419,7 @@ milliseconds, and nothing needs it every frame.
 #### ✅ `define-once` — **done**
 
 A prelude macro — Common Lisp's `defvar` under an honest name. The six
-`(if (not (defined? …)) …)` guards in lib/wgsl.scm became `define-once`
+`(if (not (defined? …)) …)` guards in lib/vxs/wgsl.scm became `define-once`
 forms, the test framework's guard flag (which existed only to guard a
 block of counters) dissolved into four self-guarding ones, and
 [§5](#define-once) documents the rule for when to reach for it: when the

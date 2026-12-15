@@ -27,7 +27,7 @@
 ;;;   (call curve-elem (data xs j) (choice :a) (choice :b) (choice :c))
 ;;;
 ;;; and whether that is affine in :a — the whole question for a
-;;; Normal-Normal update — is invisible from outside. lib/wgsl.scm keeps
+;;; Normal-Normal update — is invisible from outside. lib/vxs/wgsl.scm keeps
 ;;; each registered body for exactly this, and the analysis below inlines
 ;;; it. The set of readable bodies is the set of functions that paid the
 ;;; entry tax, so a helper the kernel could never have called is also one

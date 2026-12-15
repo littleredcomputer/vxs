@@ -149,3 +149,7 @@
 (import (only (t sets) c))
 (define c 'mine)
 (assert-equal "a top-level definition replaces a top-level import" 'mine c)
+
+(assert-equal "library-exports: what a library gives, sorted" '(display write)
+              (library-exports '(scheme write)))
+(assert-equal "and for a library of one's own" '(a b c) (library-exports '(t sets)))

@@ -25,7 +25,7 @@
 
 (load "lib/gpu.scm")
 (load "lib/actors.scm")
-(load "lib/threefry.scm")
+(import (vxs threefry))
 
 (define CAPACITY 900)
 (define pool (make-point-pool CAPACITY))

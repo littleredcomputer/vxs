@@ -19,7 +19,7 @@
 ;; schedule and the cost comes out flat.
 ;;----------------------------------------------------------------------
 
-(load "lib/threefry.scm")
+(import (vxs threefry))
 
 (define (noise-u32-of-i32 n) (if (< n 0) (+ n 4294967296) n))
 

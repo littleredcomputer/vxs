@@ -15,7 +15,7 @@
 ;;; counters: that CPU cost is what a compute wrangle will delete.
 
 (load "lib/gpu.scm")
-(load "lib/threefry.scm")
+(import (vxs threefry))
 
 (define SIDE 14)                       ; SIDE^3 points
 (define N (* SIDE SIDE SIDE))

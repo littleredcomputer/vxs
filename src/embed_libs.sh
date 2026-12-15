@@ -11,7 +11,7 @@
 #
 # So: embed them all as DATA, evaluate none of them, and give `load` a
 # fallback to the table when the file is not on disk. Nothing is parsed
-# until something loads it, and (load "lib/wgsl.scm") means the same thing
+# until something loads or imports it, and (import (vxs wgsl)) means the same thing
 # natively and in the browser.
 #
 # On-disk files win over embedded copies, so editing a lib and re-running

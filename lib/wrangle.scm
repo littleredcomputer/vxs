@@ -6,7 +6,7 @@
 ;; GPU instead of by Scheme.
 ;;
 ;; TWO WAYS TO WRITE A BODY, and both are supported. `wrangle-wgsl` takes
-;; raw WGSL and `wrangle-scheme` takes the kernel language of lib/wgsl.scm,
+;; raw WGSL and `wrangle-scheme` takes the kernel language of lib/vxs/wgsl.scm,
 ;; type-checked here and ending in the `point` terminal. The raw path stays
 ;; as the escape hatch and has earned it — fold-i exists because a real
 ;; program wanted something the language did not have, and a form that
@@ -44,7 +44,7 @@
 ;; The kernel compiler, for wgsl-declare! and define-gpu. Explicit rather
 ;; than relying on lib/gpu.scm having loaded it first: this file is loaded
 ;; directly by layer 18 and by anything that wants only the wrangle.
-(load "lib/wgsl.scm")
+(import (vxs wgsl))
 ;; For the log densities, which are define-dual'd there rather than
 ;; hand-written in lib/stat.wgsl: a kernel calling logpdf-normal needs
 ;; that definition emitted into the module, and this is where it comes
@@ -619,7 +619,7 @@
 ;; The WGSL identifier is `sdata`, not `shared` — `shared` is a reserved
 ;; word in WGSL and a binding named that will not compile.
 
-;; The machinery moved to lib/wgsl.scm, because lib/shadertoy.scm wants
+;; The machinery moved to lib/vxs/wgsl.scm, because lib/shadertoy.scm wants
 ;; it too and only the binding number differs. This file supplies 3.
 (define (wrangle-shared-preamble) (shared-preamble 3))
 

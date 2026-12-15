@@ -571,7 +571,7 @@
   }).then((Module) => {
     // STRINGS GO IN THROUGH THE HEAP, NEVER THROUGH cwrap's 'string' TYPE.
     // That type copies the argument onto the wasm STACK, which is 64 KB.
-    // lib/wgsl.scm passed 64 KB on 2026-09-21, and from then on every
+    // lib/vxs/wgsl.scm passed 64 KB on 2026-09-21, and from then on every
     // watch-mode registration of it overran the stack by ~2 KB -- silently,
     // since an -O3 build checks nothing, so the cost turned up later as
     // "memory access out of bounds" in whichever program the damage

@@ -72,7 +72,7 @@
 (param-set! PV 'warm  #f)
 
 ;;; --- the kernel, in Scheme -------------------------------------------
-;;; lib/wgsl.scm compiles this and type-checks it first, so a vec2 handed
+;;; lib/vxs/wgsl.scm compiles this and type-checks it first, so a vec2 handed
 ;;; to something expecting a vec3 — or an attribute given the wrong type —
 ;;; is an error here with the form in hand, rather than a shader
 ;;; compilation log naming a line of generated text.

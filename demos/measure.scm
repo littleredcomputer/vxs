@@ -26,7 +26,7 @@
 ;;; the regime that matters is the one inference actually visits. A sweep
 ;;; over implausible parameters would measure the wrong part of the range.
 
-;; lib/stage.scm FIRST. It loads lib/wgsl.scm, which resets the terminal
+;; lib/stage.scm FIRST. It loads lib/vxs/wgsl.scm, which resets the terminal
 ;; table, and lib/wrangle.scm registers `point` into that table when
 ;; lib/gpu.scm pulls it in. Loading these the other way round costs the
 ;; `point` terminal and the error names the operator rather than the

@@ -25,7 +25,7 @@
 ;;; the general case and remains the oracle.
 
 (load "lib/gen.scm")
-(load "lib/wgsl.scm")
+(import (vxs wgsl))
 
 ;;--- the intermediate form ----------------------------------------------
 ;; A plain datum, deliberately: it is a format, not an object, so
@@ -335,7 +335,7 @@
 ;; one for the score.
 ;;
 ;; It used to be three, when only vectors were used. A matrix accumulator
-;; is a state BUNDLE rather than linear algebra (lib/wgsl.scm exposes no
+;; is a state BUNDLE rather than linear algebra (lib/vxs/wgsl.scm exposes no
 ;; matrix multiply, deliberately), and raising the ceiling this way was the
 ;; cheapest thing that kept the `point`-terminal question open: an
 ;; algorithm whose working state fits in the fold has no reason to want
@@ -418,7 +418,7 @@
 ;; the helpers this model can reach, each as (name ((arg type) ...) body),
 ;; which is what define-dual registered in the first place.
 ;;
-;; The body travels as the DATUM, not as compiled text. lib/wgsl.scm's WGSL
+;; The body travels as the DATUM, not as compiled text. lib/vxs/wgsl.scm's WGSL
 ;; is one dialect; a reader that has to emit MSL or CUDA needs the readable
 ;; statement of what the function means rather than one language's answer
 ;; to it -- the same argument wgsl-bodies already makes for keeping it.
@@ -730,7 +730,7 @@
 
 ;;--- backend two: the device --------------------------------------------
 ;; Emits an expression in the KERNEL LANGUAGE rather than WGSL text, so
-;; that lib/wgsl.scm type-checks it by the same rules as everything else
+;; that lib/vxs/wgsl.scm type-checks it by the same rules as everything else
 ;; and a mistake here surfaces as a Scheme error rather than a shader log.
 ;;
 ;; The free names in the result are the interface a wrangle has to supply:
@@ -749,7 +749,7 @@
       (else (cons '+ (map (lambda (t) (kernel-term t (term-acc t))) ts))))))
 
 ;;--- naming the accumulator --------------------------------------------
-;; lib/wgsl.scm already gensyms a fold's accumulator FROM THE NAME the
+;; lib/vxs/wgsl.scm already gensyms a fold's accumulator FROM THE NAME the
 ;; fold-i form gives it — (wgsl-fresh (symbol->string accv)) — and the
 ;; digits come from a counter that wgsl-compile resets per sub-expression,
 ;; deliberately, so emitted text depends only on the expression and is
@@ -883,7 +883,7 @@
 
 ;; (capacity constructor matrix?), narrowest first. A vector up to four
 ;; slots, then a matrix — which is a state BUNDLE here rather than linear
-;; algebra, and is why lib/wgsl.scm exposes no matrix multiply.
+;; algebra, and is why lib/vxs/wgsl.scm exposes no matrix multiply.
 ;;
 ;; Columns are always four components, so element k lives at column k/4,
 ;; row k%4 — which is the whole of the addressing below.

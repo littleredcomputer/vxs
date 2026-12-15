@@ -2057,7 +2057,11 @@ EMSCRIPTEN_KEEPALIVE
 void vxs_register_lib(const char *name, const char *source) {
   if (!g_vm) vxs_init();
   if (!name || !source) return;
-  g_vm->lib_overrides[std::string(name)] = std::string(source);
+  std::string &held = g_vm->lib_overrides[std::string(name)];
+  if (held == source) return;
+  held = source;
+  // A library loads once, so a changed source would otherwise go unseen.
+  g_vm->unload_libraries();
 }
 
 EMSCRIPTEN_KEEPALIVE
@@ -2379,6 +2383,12 @@ void vxs_clear_fibers() {
   // scheduled will fire into a world with no matching token, which
   // settle_external handles as the quiet no-op it should be.
   g_vm->pending_externals.clear();
+  // Every caller is starting the next program afresh: Run, a preset, the
+  // Clear button, the next test. A library's state (wgsl's shared layout,
+  // wrangle's scratch attributes) is per program, and when the libraries
+  // were files each program's load of them put it back; unloading them
+  // makes the program's import do the same.
+  g_vm->unload_libraries();
 }
 
 // --- settling a future from outside the VM ---------------------------

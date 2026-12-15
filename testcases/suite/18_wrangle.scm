@@ -85,7 +85,7 @@
 ;; The rotation constants are the ones the host uses. If these ever
 ;; disagreed, GPU and host randomness would silently diverge — and the
 ;; nine published vectors in layer 13 would no longer describe this code.
-(assert-true "the same 8 rotation pairs as lib/threefry.scm"
+(assert-true "the same 8 rotation pairs as lib/vxs/threefry.scm"
              (string-contains? src "10u, 26u, 11u, 21u, 13u, 27u, 23u,  5u"))
 (assert-true "the same Skein parity constant"
              (string-contains? src "0x1BD11BDAu"))

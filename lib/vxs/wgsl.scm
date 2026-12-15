@@ -142,6 +142,9 @@
 ;; lone underscore, since it is by far the commonest character here and
 ;; its WGSL spelling is the one a reader of emitted code expects.
 (define wgsl-counter 0)
+
+;; Number fresh names from 1 again, so a test can compare emitted text.
+(define (wgsl-reset-counter!) (set! wgsl-counter 0))
 (define (wgsl-fresh base)
   (set! wgsl-counter (+ wgsl-counter 1))
   (string-append (wgsl-underscore base) "_" (number->string wgsl-counter)))
@@ -268,8 +271,10 @@
   '((dpdx . :fragment) (dpdy . :fragment) (fwidth . :fragment)))
 
 ;; Which stage is being compiled, or #f for "not saying". A harness sets
-;; it around its own compile; nothing else should need to.
-(define-once wgsl-stage #f)
+;; it around its own compile, with with-wgsl-stage; nothing else should
+;; need to. A parameter, so a compile in one fiber says nothing about
+;; another's.
+(define wgsl-stage (make-parameter #f))
 
 ;; Refuse a stage-restricted operation when the stage does not match —
 ;; INCLUDING when nothing said what the stage is. "Not saying" must not
@@ -278,14 +283,14 @@
 ;; browser gets to find out instead.
 (define (wgsl-check-stage op)
   (let ((want (assq op wgsl-stage-of)))
-    (if (and want (not (eq? (cdr want) wgsl-stage)))
+    (if (and want (not (eq? (cdr want) (wgsl-stage))))
         (error 'wgsl
                (string-append
                 "(" (symbol->string op) ") is only available in a "
                 (symbol->string (cdr want)) " shader"
-                (if wgsl-stage
+                (if (wgsl-stage)
                     (string-append ", and this is a "
-                                   (symbol->string wgsl-stage) " one")
+                                   (symbol->string (wgsl-stage)) " one")
                     ", and this compile did not say which stage it is"))))))
 
 ;;--- a literal that cannot survive shader creation ----------------------
@@ -321,11 +326,13 @@
 
 ;; Run a compile with the stage declared, and put it back afterwards even
 ;; if the compile raises — a harness that left the stage set would license
-;; a later unstaged compile to use fragment-only operations.
+;; a later unstaged compile to use fragment-only operations. parameterize
+;; restores on every exit.
+;;
+;; The expansion is compiled where the macro is used, so it names this
+;; library's parameter in full (see "Libraries" in the MANUAL).
 (defmacro (with-wgsl-stage stage . body)
-  `(let ((was# wgsl-stage))
-     (set! wgsl-stage ,stage)
-     (unwind-protect (begin ,@body) (set! wgsl-stage was#))))
+  `(parameterize (((@@ (vxs wgsl) wgsl-stage) ,stage)) ,@body))
 
 ;; Two arguments of the same type, result that type.
 ;;
@@ -939,12 +946,12 @@
 ;; name -> handler, where a handler takes (args env) and returns a
 ;; wgsl-result whose type is :point.
 ;;
-;; GUARDED like the tables below — and it was the one that was not. A
-;; re-load of this file wiped it, so the ordering "load wrangle, then
-;; something that transitively re-loads wgsl, then compile a kernel"
-;; lost the `point` terminal: the shim-outlives-the-layout bug seen from
-;; the other side. The suite's load order happened to dodge it.
-(define-once wgsl-terminals {})
+;; A plain define, like the tables below. When this was a file that every
+;; user loaded, a second load wiped each table, and define-once guarded
+;; them: this one was the one that was not, and losing the `point`
+;; terminal that way was the shim-outlives-the-layout bug seen from the
+;; other side. A library loads once, so the guard has nothing to do.
+(define wgsl-terminals {})
 
 (define (wgsl-define-terminal! name handler)
   (map-set! wgsl-terminals name handler))
@@ -1009,12 +1016,10 @@
 ;; that only ever grew would accumulate a stale entry per save. Keys
 ;; compare by identity, which for interned symbols is assq's question.
 ;;
-;; GUARDED, because a second (load "lib/wgsl.scm") would otherwise reset
-;; this to empty and silently discard every signature registered since the
-;; first — and transitive double-loading is the normal case once more than
-;; one library wants the kernel compiler. The definitions and duals tables
-;; below are guarded for the same reason.
-(define-once wgsl-signatures {})
+;; This used to be guarded with define-once, because a second load of the
+;; file reset it and silently discarded every signature registered since
+;; the first. A library loads once, however many import it.
+(define wgsl-signatures {})
 
 (define (wgsl-declare! name wgsl-name arg-types result-type)
   (map-set! wgsl-signatures name (list name wgsl-name arg-types result-type)))
@@ -1062,8 +1067,8 @@
 ;; map-values walks insertion order, and a replacement holds its
 ;; original position — and both halves are load-bearing: a function
 ;; must appear before the code that calls it, and a redefinition must
-;; not migrate to the end. Guarded — see wgsl-signatures.
-(define-once wgsl-definitions {})
+;; not migrate to the end. Loaded once — see wgsl-signatures.
+(define wgsl-definitions {})
 
 (define (wgsl-put-definition! name source)
   (map-set! wgsl-definitions name source))
@@ -1124,7 +1129,7 @@
 ;; deliberately NOT declared — deriving it is what makes the signature
 ;; honest rather than an assertion that could drift from the body.
 (defmacro (define-gpu spec body)
-  `(wgsl-define-fn! ',(car spec) ',(cdr spec) ',body))
+  `((@@ (vxs wgsl) wgsl-define-fn!) ',(car spec) ',(cdr spec) ',body))
 
 ;; (define-dual (name (arg type) ...) body)
 ;;
@@ -1153,7 +1158,7 @@
 ;; run hand-written WGSL on the VM — so this table is exactly the set of
 ;; names that mean something in both worlds, which is the question anything
 ;; evaluating kernel code on the host needs answered.
-(define-once wgsl-duals {})
+(define wgsl-duals {})
 
 (define (wgsl-put-dual! name proc)
   (map-set! wgsl-duals name proc))
@@ -1182,7 +1187,7 @@
 ;; The cost is nothing. This table holds one s-expression per function
 ;; that paid the entry tax, and the tax is what bounds the table: the set
 ;; of bodies kept is exactly the set of names a kernel may call.
-(define-once wgsl-bodies {})
+(define wgsl-bodies {})
 
 (define (wgsl-put-body! name params ret body)
   (map-set! wgsl-bodies name (list params ret body)))
@@ -1254,13 +1259,13 @@
   (let ((f32s (filter (lambda (p) (eq? (cadr p) :f32)) params)))
     (if (null? f32s)
         body
-        `(let ,(map (lambda (p) `(,(car p) (f64 ,(car p)))) f32s) ,body))))
+        `(let ,(map (lambda (p) `(,(car p) ((@@ (vxs base) f64) ,(car p)))) f32s) ,body))))
 
 (defmacro (define-dual spec body)
   `(begin
      (define (,(car spec) ,@(map car (cdr spec))) ,(wgsl-f64-on-entry (cdr spec) body))
-     (wgsl-define-fn! ',(car spec) ',(cdr spec) ',body)
-     (wgsl-put-dual! ',(car spec) ,(car spec))))
+     ((@@ (vxs wgsl) wgsl-define-fn!) ',(car spec) ',(cdr spec) ',body)
+     ((@@ (vxs wgsl) wgsl-put-dual!) ',(car spec) ,(car spec))))
 
 ;;--- shared read-only data ----------------------------------------------
 ;; Data every invocation reads, rather than data each invocation owns.
@@ -1280,16 +1285,16 @@
 ;;
 ;; The WGSL identifier is `sdata`, not `shared` — `shared` is a reserved
 ;; word there and a binding named that will not compile.
-;; DELIBERATELY NOT GUARDED, unlike the signature and definition tables
-;; above, and the distinction is worth stating because it is easy to get
-;; backwards. Those tables are populated DURING load — define-dual in
-;; lib/dist.scm registers into them — so a second load must not reset them
-;; or the registrations vanish. A layout is declared at RUN time, by a
-;; program, and never by a library at load time. So re-loading must reset
-;; it: that is how a demo gets a clean slate instead of inheriting the
-;; regions of whichever one ran before it, which would emit a binding
-;; nothing binds. testcases/test_gpu_presets.js checks exactly that, and
-;; caught this the first time it was guarded.
+;; PER PROGRAM, unlike the signature and definition tables above, and the
+;; distinction is worth stating because it is easy to get backwards. Those
+;; tables are populated as libraries load — define-dual in (vxs dist)
+;; registers into them. A layout is declared at RUN time, by a program, and
+;; never by a library. So each program must start with none: that is how a
+;; demo gets a clean slate instead of inheriting the regions of whichever
+;; one ran before it, which would emit a binding nothing binds. The page
+;; unloads the libraries when a program starts (vxs_clear_fibers), and the
+;; program's import loads this afresh. testcases/test_gpu_presets.js checks
+;; exactly that.
 (define shared-regions '())    ; ((name offset length) ...)
 (define shared-length 0)       ; total floats
 
@@ -1368,7 +1373,7 @@
 ;; emitted text depends only on the expression, which is what makes it
 ;; testable by string comparison.
 (define (wgsl-compile expr env)
-  (set! wgsl-counter 0)
+  (wgsl-reset-counter!)
   (wgsl expr env))
 
 ;; Compile a SUB-expression of one already being compiled: same rules, no

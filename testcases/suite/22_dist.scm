@@ -8,7 +8,7 @@
 ;; opinion. Everything asserted here defends that correspondence.
 ;;
 ;; THREE IMPLEMENTATIONS OF ONE ALGORITHM live in this repo — the portable
-;; Scheme reference (lib/threefry.scm), the device (lib/rng.wgsl), and the
+;; Scheme reference (lib/vxs/threefry.scm), the device (lib/rng.wgsl), and the
 ;; native core (src/vx_vm.cpp), which exists because measurement said the
 ;; round loop was the cost. Two of the three can be run here and compared
 ;; directly. The third cannot, so it is defended differently: the shared
@@ -23,8 +23,8 @@
 (test-suite "22_dist: host distributions and the native RNG core")
 
 ;;--- the native core against the portable reference ---------------------
-;; Layer 13 pins lib/threefry.scm against the nine published known-answer
-;; vectors. Pinning the native core against lib/threefry.scm therefore
+;; Layer 13 pins lib/vxs/threefry.scm against the nine published known-answer
+;; vectors. Pinning the native core against lib/vxs/threefry.scm therefore
 ;; pins it against those too, without repeating them.
 
 (define (native-block ptnum seed stream)
@@ -67,7 +67,7 @@
 ;; The ONE value that genuinely is bit-identical, and the reason is worth
 ;; keeping: lib/rng.wgsl builds a float by pasting the top 23 bits under a
 ;; fixed exponent and subtracting one, which is arithmetically m/2^23 —
-;; exact in f32 and f64 alike. A division by 2^32 (which lib/threefry.scm's
+;; exact in f32 and f64 alike. A division by 2^32 (which lib/vxs/threefry.scm's
 ;; u32->unit does, for its own purposes) would be a DIFFERENT number and
 ;; the two sides would silently disagree.
 
@@ -224,7 +224,7 @@
 ;; The host reads `-inf.0` as a literal. WGSL has no spelling for one and
 ;; refuses to compute one at shader-creation time — `log(0.0)` and
 ;; `-1.0 / 0.0` are both const-expressions whose value cannot be
-;; represented — so lib/wgsl.scm emits the literal as a call to a helper
+;; represented — so lib/vxs/wgsl.scm emits the literal as a call to a helper
 ;; that divides by a runtime zero. One spelling, both sides.
 
 ;; The bug this fixed, kept as a regression: exponential's score is -inf
@@ -237,7 +237,7 @@
 (assert-false "with no literal log of zero anywhere in the definitions"
               (string-contains? (wgsl-definitions-source) "log(0.0)"))
 
-;; lib/wgsl.scm now refuses that class of literal, but only in code it
+;; lib/vxs/wgsl.scm now refuses that class of literal, but only in code it
 ;; COMPILES. The hand-written tier it never sees needs reading instead —
 ;; which is what this file already does for the constants above.
 ;;

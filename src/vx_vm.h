@@ -473,6 +473,16 @@ struct VM {
     if (it != env.scope.end()) return it->second;
     return current_library ? current_library->name + " " + spelling : spelling;
   }
+  // Forget every loaded library but (vxs base), so the next import of
+  // each loads it again, redefining its globals in place. The page does
+  // this when a program starts afresh, as a reload of each file used to.
+  inline void unload_libraries() {
+    for (auto it = libraries.begin(); it != libraries.end();) {
+      if (it->first == "(vxs base)") ++it;
+      else it = libraries.erase(it);
+    }
+  }
+
   inline bool is_imported(const std::string &spelling) const {
     const Library &env = current_library ? *current_library : top_level;
     return env.scope.count(spelling) > 0;

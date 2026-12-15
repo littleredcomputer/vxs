@@ -163,7 +163,7 @@
 (assert-equal "the emitted kernel expression type-checks to a scalar"
               :f32 (wgsl-type (staged-kernel st) '((w . :f32))))
 
-(set! wgsl-counter 0)
+(wgsl-reset-counter!)
 (define ksrc (wgsl-body (staged-kernel st) '((w . :f32)) ""))
 
 ;; Two state components plus the score is three lanes, so the accumulator
@@ -181,7 +181,7 @@
 
 ;; The accumulator widens as the state does: a vector while one fits, then
 ;; a matrix, which is a state BUNDLE rather than linear algebra — which is
-;; why lib/wgsl.scm exposes no matrix multiply. The ceiling is the
+;; why lib/vxs/wgsl.scm exposes no matrix multiply. The ceiling is the
 ;; device's: the widest register bundle WGSL has is a 4x4 matrix, sixteen
 ;; slots, less one for the running score.
 

@@ -491,7 +491,7 @@ struct ObjRatio : Obj {
 // the map's meaning — iteration, printing, map-keys and map-values all read
 // it — and an index beside it answers "where is this key" in O(1).
 //
-// ORDER IS LOAD-BEARING, not a nicety. lib/wgsl.scm emits its definitions
+// ORDER IS LOAD-BEARING, not a nicety. lib/vxs/wgsl.scm emits its definitions
 // table in insertion order because WGSL has no forward declarations, and
 // more broadly an unordered map iterates in hash order — here, in ADDRESS
 // order — which differs between runs and between the native and wasm

@@ -245,7 +245,8 @@
 ;; define expresses only the first. For ordinary definitions the re-run
 ;; is harmlessly idempotent; for an ACCUMULATOR it is destructive: the
 ;; second visit's (define table {}) discards what other files registered
-;; after the first. lib/wgsl.scm's registries are the resident examples.
+;; after the first. (A library loads once, so inside one a plain define
+;; already has the longer lifetime.)
 ;;
 ;; WHEN TO REACH FOR IT: when the value's contents come from OUTSIDE the
 ;; defining file — a registry other files write into. If the file itself

@@ -3,7 +3,7 @@
 ;;; ==========================================================
 ;;; Watch mode fetches this file over the static server, along with every
 ;;; lib/*.scm, and re-runs on save. The libraries are re-registered each
-;;; pass, so editing lib/points.scm or lib/wgsl.scm takes effect here
+;;; pass, so editing lib/points.scm or lib/vxs/wgsl.scm takes effect here
 ;;; WITHOUT a rebuild.
 ;;;
 ;;; Serve from the repo root, not from web/:
@@ -18,7 +18,7 @@
 ;;; closes.
 
 (load "lib/gpu.scm")
-(load "lib/threefry.scm")
+(import (vxs threefry))
 
 (define SIDE 14)                       ; SIDE^3 points
 (define N (* SIDE SIDE SIDE))

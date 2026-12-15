@@ -1,4 +1,4 @@
-// Threefry-4x32-13 on the GPU — the same generator as lib/threefry.scm.
+// Threefry-4x32-13 on the GPU — the same generator as lib/vxs/threefry.scm.
 //
 // This replaces the pcg3d stream that lib/stat.wgsl was originally written
 // against. The reason is not that pcg3d is bad; it is that a STREAM is the

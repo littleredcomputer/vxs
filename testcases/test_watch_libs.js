@@ -2,7 +2,7 @@
 // Large strings into the VM: watch-mode library overrides, and big programs.
 //
 // THE BUG THIS PINS. The page passed text into wasm with cwrap's 'string'
-// argument type, which copies it onto the wasm STACK -- 64 KB. lib/wgsl.scm
+// argument type, which copies it onto the wasm STACK -- 64 KB. lib/vxs/wgsl.scm
 // grew past 64 KB on 2026-09-21, and from then on every watch-mode
 // registration of it overran the stack by ~2 KB. An -O3 build checks
 // nothing, so the overrun was silent and surfaced LATER, as "memory access

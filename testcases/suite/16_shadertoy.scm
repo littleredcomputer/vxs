@@ -1,7 +1,7 @@
 ;;----------------------------------------------------------------------
 ;; Layer 16: the Shadertoy harness (lib/shadertoy.scm)
 ;;
-;; lib/wgsl.scm compiles a kernel and knows nothing about where it runs.
+;; lib/vxs/wgsl.scm compiles a kernel and knows nothing about where it runs.
 ;; This layer covers the smallest HARNESS for one: a fragment shader over a
 ;; fullscreen triangle. A point-buffer wrangle will be a sibling harness
 ;; around the same compiler, so what is tested here is the wrapping — that
@@ -75,7 +75,7 @@
 
 ;; A kernel returning the wrong width is the mistake worth catching here:
 ;; it is well-typed as an expression and only wrong as a KERNEL, so
-;; lib/wgsl.scm alone would happily compile it.
+;; lib/vxs/wgsl.scm alone would happily compile it.
 (assert-true "a vec2 kernel is rejected"  (rejects? '(vec2 1 2)))
 (assert-true "a vec4 kernel is rejected"  (rejects? '(vec4 1 2 3 4)))
 (assert-true "a scalar kernel is rejected" (rejects? 'time))
@@ -138,7 +138,7 @@
 ;; What a fragment kernel wants this for is a TABLE it draws from — a row
 ;; of particles, each with its parameters, looped over per pixel. One
 ;; region per parameter, K entries each, so the kernel says (shared-a k)
-;; and never writes an offset. The mechanism is lib/wgsl.scm's, shared
+;; and never writes an offset. The mechanism is lib/vxs/wgsl.scm's, shared
 ;; with the wrangle, which supplies binding 3 where this supplies 1.
 
 (shared-layout! '((pa 8) (pb 8)))

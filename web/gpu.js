@@ -124,7 +124,7 @@
 
   // The animated kernel demo. Everything interesting here is that the
   // WGSL is not written out: it is COMPILED, in Scheme, in the browser,
-  // from the expression in `kernel`. lib/shadertoy.scm and lib/wgsl.scm
+  // from the expression in `kernel`. lib/shadertoy.scm and lib/vxs/wgsl.scm
   // reach this page because every lib/*.scm is embedded in the binary and
   // `load` falls back to that table — there is no filesystem here.
   //

@@ -1,7 +1,7 @@
 ;;----------------------------------------------------------------------
 ;; The Shadertoy harness: a pure kernel wrapped in a fullscreen draw
 ;;
-;; lib/wgsl.scm compiles a kernel and knows nothing about where it runs.
+;; lib/vxs/wgsl.scm compiles a kernel and knows nothing about where it runs.
 ;; This file is one HARNESS for such a kernel — the smallest one: a
 ;; fragment shader over a fullscreen triangle, with no buffers, no compute
 ;; pass and no state between frames. A wrangle over a point buffer will be
@@ -25,7 +25,7 @@
 ;; the kernel.
 ;;----------------------------------------------------------------------
 
-(load "lib/wgsl.scm")
+(import (vxs wgsl))
 
 ;; What a Shadertoy-shaped kernel may refer to.
 (define shadertoy-env '((uv . :vec2f) (time . :f32) (res . :vec2f)))
@@ -71,7 +71,7 @@
    "}\n"))
 
 ;; (shadertoy body) -> complete WGSL source for gpu-run-kernel!
-;; `body` is a lib/wgsl.scm expression returning vec3f.
+;; `body` is a lib/vxs/wgsl.scm expression returning vec3f.
 ;; Compiled as :fragment, which is what admits dpdx and its family — the
 ;; screen-space derivatives exist only where there is a 2x2 quad to
 ;; difference across, and this is the harness that has one.

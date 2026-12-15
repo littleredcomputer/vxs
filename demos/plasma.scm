@@ -2,7 +2,7 @@
 ;;; GPU Plasma Field — WGSL compiled from Scheme, in the browser
 ;;; ==========================================================
 ;;; Nothing here writes WGSL. The kernel below is compiled to a shader by
-;;; lib/wgsl.scm, which type-checks it first: mixing a vec2 with a vec3,
+;;; lib/vxs/wgsl.scm, which type-checks it first: mixing a vec2 with a vec3,
 ;;; or swizzling past the end of a vector, is a Scheme error here rather
 ;;; than a shader compilation log in the browser console.
 ;;;

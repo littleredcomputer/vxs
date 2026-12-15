@@ -3208,7 +3208,7 @@ static std::string format_raised_value(const VM &vm, Value v) {
 // The coefficients are duplicated from lib/dist.scm's erfc-coefficients,
 // which layer 22 reads back out of the .wgsl text. This copy is pinned to
 // that one by asserting the two agree across a range — the same chain of
-// custody the native Threefry has to lib/threefry.scm.
+// custody the native Threefry has to lib/vxs/threefry.scm.
 static const double VXS_ERFC_C[9] = {
   1.00002368, 0.37409196, 0.09678418, -0.18628806, 0.27886807,
   -1.13520398, 1.48851587, -0.82215223, 0.17087277};
@@ -3294,7 +3294,7 @@ static inline bool vxs_operand(VM &vm, Value v, const char *who, const char *wha
 
 
 
-// Threefry-4x32-13. Must stay bit-identical to lib/threefry.scm (which the
+// Threefry-4x32-13. Must stay bit-identical to lib/vxs/threefry.scm (which the
 // nine published known-answer vectors in layer 13 pin) and to
 // threefry4x32 in lib/rng.wgsl. Three implementations of one algorithm is
 // two too many in principle; in practice one is the portable reference,
@@ -3359,12 +3359,11 @@ static std::unique_ptr<std::ifstream> open_input_with_fallback(const std::string
 }
 
 // Builtin primitive registration
-// lib/*.scm compiled into the binary. Looked up by BASENAME so that
-// (load "lib/wgsl.scm"), (load "wgsl.scm") and a bare name all resolve to
-// the same entry — the browser has no directories to be relative to. A
-// file in a subdirectory of lib/ is embedded by its path inside lib/
-// ("shapes/cube.scm"), so a path that reaches through lib/ tries that name
-// first.
+// lib/ compiled into the binary. A file in a subdirectory of lib/ is
+// embedded by its path inside lib/ ("vxs/wgsl.sld"), so a path that reaches
+// through lib/ tries that name first. Otherwise by BASENAME, so that
+// (load "lib/points.scm"), (load "points.scm") and a bare name all resolve
+// to the same entry — the browser has no directories to be relative to.
 static const char *embedded_lib_source(const std::string &path) {
   size_t lib = path.rfind("lib/");
   if (lib != std::string::npos) {
@@ -3397,12 +3396,17 @@ static bool find_source(VM &vm, const std::string &filename, std::string &code) 
     code = buf.str();
     return true;
   }
+  // An override is registered under its path within lib/ ("vxs/gen.scm"),
+  // as the table names it; a bare name is the older spelling.
+  size_t lib = filename.rfind("lib/");
   size_t slash = filename.find_last_of('/');
-  std::string base = (slash == std::string::npos) ? filename : filename.substr(slash + 1);
-  auto ov = vm.lib_overrides.find(base);
-  if (ov != vm.lib_overrides.end()) {
-    code = ov->second;
-    return true;
+  for (const std::string &name : {lib == std::string::npos ? std::string() : filename.substr(lib + 4),
+                                  slash == std::string::npos ? filename : filename.substr(slash + 1)}) {
+    auto ov = vm.lib_overrides.find(name);
+    if (!name.empty() && ov != vm.lib_overrides.end()) {
+      code = ov->second;
+      return true;
+    }
   }
   const char *embedded = embedded_lib_source(filename);
   if (!embedded) return false;
@@ -5792,7 +5796,7 @@ void VM::init_primitives() {
   }, 6, 6));
 
   //--- Threefry-4x32-13, natively -----------------------------------------
-  // The same generator as lib/threefry.scm and lib/rng.wgsl, in C++ because
+  // The same generator as lib/vxs/threefry.scm and lib/rng.wgsl, in C++ because
   // it is the one piece of the sampling path that is hot. Measured before
   // this existed: 100,000 uniforms took 0.181s through the Scheme version,
   // and only a quarter of that was subr dispatch — the rest was the round
@@ -5876,7 +5880,7 @@ void VM::init_primitives() {
     auto *b = args[0].as_ptr<ObjBytes>();
     if (b->data.size() != 13 * 4) vm.raise_contract("rng-u32!: not an rng state buffer");
     uint32_t *w = reinterpret_cast<uint32_t *>(b->data.data());
-    return Value::from_int(vxs_rng_u32(w));  // exact, as lib/threefry.scm's are
+    return Value::from_int(vxs_rng_u32(w));  // exact, as lib/vxs/threefry.scm's are
   }, 1, 1));
 
   // A double in (0,1), built the way rng_unit does on the device: the top
@@ -7850,6 +7854,22 @@ void VM::init_primitives() {
     } catch (const LibraryAbort &) {
     }
     return Value::unspecified();
+  }, 1, 1));
+
+  // (library-exports '(scheme base)): the names a library exports, sorted,
+  // loading it if it is not loaded. What a REPL asks of a library.
+  def_global("library-exports", heap.make_subr("library-exports", [](VM &vm, uint32_t, Value *args) -> Value {
+    std::vector<std::string> names;
+    try {
+      for (const auto &kv : find_library(vm, args[0], "library-exports").exports) names.push_back(kv.first);
+    } catch (const LibraryAbort &) {
+      return Value::unspecified();
+    }
+    std::sort(names.begin(), names.end());
+    Rooted list(vm.heap, Value::nil());
+    for (auto it = names.rbegin(); it != names.rend(); ++it)
+      list = vm.heap.cons(Value::from_symbol_id(vm.intern(*it)), list);
+    return list;
   }, 1, 1));
 
   def_global("load", heap.make_subr("load", [](VM &vm, uint32_t, Value *args) -> Value {

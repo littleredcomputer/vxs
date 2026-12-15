@@ -133,7 +133,7 @@
 
 ;;--- backend two: the device --------------------------------------------
 ;; Emitted as a kernel-language expression rather than as text, so
-;; lib/wgsl.scm checks it by exactly the rules it checks everything by.
+;; lib/vxs/wgsl.scm checks it by exactly the rules it checks everything by.
 
 (wgsl-declare! 'xs "xs_at" '(:u32) :f32)
 (wgsl-declare! 'ys "ys_at" '(:u32) :f32)
@@ -147,7 +147,7 @@
 (assert-equal "the emitted kernel expression type-checks to a scalar"
               :f32 (wgsl-type (staged-kernel st) KENV))
 
-(set! wgsl-counter 0)
+(wgsl-reset-counter!)
 (define ksrc (wgsl-body (staged-kernel st) KENV ""))
 
 (assert-true "the batched choice became the device's bounded fold"

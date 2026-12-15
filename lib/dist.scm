@@ -21,8 +21,8 @@
 ;;; The generator itself is native — see rng-make / rng-u32! / rng-unit! in
 ;;; src/vx_vm.cpp, and the note there for why only the core moved down.
 
-(load "lib/threefry.scm")   ; the portable reference the native core is checked against
-(load "lib/wgsl.scm")       ; for define-dual — see the log densities below
+(import (vxs threefry))   ; the portable reference the native core is checked against
+(import (vxs wgsl))       ; for define-dual — see the log densities below
 
 (define dist-pi 3.141592653589793)
 
@@ -51,7 +51,7 @@
 ;; and bulk normals ran 185x slower than bulk uniforms entirely because of
 ;; it. These transcriptions stay because they are readable beside
 ;; lib/stat.wgsl and because layer 22 asserts the native versions against
-;; them — the same arrangement lib/threefry.scm has with the native core.
+;; them — the same arrangement lib/vxs/threefry.scm has with the native core.
 (define (erfc/reference x)
   (let* ((z   (abs x))
          (t   (/ 2.0 (+ 2.0 z)))
@@ -268,7 +268,7 @@
   ;; On the device `if` is select, so BOTH arms are evaluated — which is
   ;; safe here only because neither traps.
   ;;
-  ;; `-inf.0` is R7RS's literal for it, which the reader reads; lib/wgsl.scm
+  ;; `-inf.0` is R7RS's literal for it, which the reader reads; lib/vxs/wgsl.scm
   ;; stops it from being one on the way out: WGSL has no spelling for an
   ;; infinity, so the emitter turns it into a call to a helper that
   ;; divides by a runtime zero. Writing (log 0.0) here instead is correct

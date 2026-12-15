@@ -103,7 +103,7 @@ The part that matters is that the libraries are re-registered on each
 pass. `lib/*.scm` is compiled into the wasm binary at build time, so a
 library edit is normally invisible in the browser until `make` — watch
 mode overrides the baked-in copies with the ones being served, and `load`
-prefers the override. Editing `lib/points.scm` or `lib/wgsl.scm` takes
+prefers the override. Editing `lib/points.scm` or `lib/vxs/wgsl.scm` takes
 effect on save, with no rebuild.
 
 ## Embedding from JavaScript

@@ -182,25 +182,35 @@ const createVxsModule = require(require('path').join(__dirname, '..', 'web', 'vx
   // `load` prefers a registered override over the baked-in copy.
   {
     const names = M.ccall('vxs_lib_names', 'string', [], []).split(',');
-    check("the binary reports which libraries it carries",
-          names.includes('wgsl.scm') && names.includes('prelude.scm'),
+    check("the binary reports which libraries it carries, by path within lib/",
+          names.includes('vxs/wgsl.sld') && names.includes('vxs/wgsl.scm') &&
+            names.includes('prelude.scm'),
           JSON.stringify(names));
   }
 
   {
-    const baked = ev('(begin (load "lib/wgsl.scm") (wgsl-code 1 (quote ())))');
+    // An import is its own top-level form: the forms after it compile
+    // once it has run.
+    const baked = ev('(import (vxs wgsl)) (wgsl-code 1 (quote ()))');
     check("a library loads from the baked-in copy by default",
           baked.trim() === '"1.0"', `got ${baked}`);
 
+    // Registering a changed source unloads the libraries, so the next
+    // import loads the override: watch mode's edit-and-save.
     M.ccall('vxs_register_lib', null, ['string', 'string'],
-            ['wgsl.scm', '(define (wgsl-code e env) "FROM-OVERRIDE")']);
-    const over = ev('(begin (load "lib/wgsl.scm") (wgsl-code 1 (quote ())))');
-    check("a registered override wins over the baked-in copy",
+            ['vxs/wgsl.sld',
+             '(define-library (vxs wgsl) (export wgsl-code) (import (vxs base))' +
+             ' (begin (define (wgsl-code e env) "FROM-OVERRIDE")))']);
+    const over = ev('(import (vxs wgsl)) (wgsl-code 1 (quote ()))');
+    check("a registered override wins over the baked-in copy, at the next import",
           over.trim() === '"FROM-OVERRIDE"', `got ${over}`);
 
-    // Registering by basename must match however the path was spelled.
-    const byPath = ev('(begin (load "wgsl.scm") (wgsl-code 1 (quote ())))');
-    check("the override resolves by basename, not by path",
+    // A plain file registered under a bare name is found however its path
+    // was spelled.
+    M.ccall('vxs_register_lib', null, ['string', 'string'],
+            ['probe.scm', '(define (probe) "FROM-OVERRIDE")']);
+    const byPath = ev('(load "lib/sub/probe.scm") (probe)');
+    check("an override under a bare name resolves by basename, not by path",
           byPath.trim() === '"FROM-OVERRIDE"', `got ${byPath}`);
   }
 

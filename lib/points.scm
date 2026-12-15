@@ -95,7 +95,7 @@
 (define (camera-pitch-set! c v)    (vector-set! c 1 v))
 (define (camera-distance-set! c v) (vector-set! c 2 v))
 
-;; The shader. Hand-written rather than emitted by lib/wgsl.scm: it is
+;; The shader. Hand-written rather than emitted by lib/vxs/wgsl.scm: it is
 ;; plumbing, not a kernel — it has statements, a discard, and builtins the
 ;; kernel language does not have. The kernel compiler will earn its place
 ;; here when a per-point wrangle computes the attributes; drawing them is

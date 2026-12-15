@@ -1,5 +1,5 @@
 ;;----------------------------------------------------------------------
-;; Layer 15: the Scheme -> WGSL kernel compiler (lib/wgsl.scm)
+;; Layer 15: the Scheme -> WGSL kernel compiler (lib/vxs/wgsl.scm)
 ;;
 ;; VEX and Shadertoy both reduce to a pure per-element kernel — pixel to
 ;; colour, point to attributes — so the kernel compiler is the part that
@@ -20,7 +20,7 @@
 ;;----------------------------------------------------------------------
 
 (load "testcases/test_framework.scm")
-(load "lib/wgsl.scm")
+(import (vxs wgsl))
 
 (test-suite "15_wgsl: typed Scheme-to-WGSL kernel compiler")
 
@@ -338,7 +338,7 @@
 
 ;; The index is :u32 — an address, not a quantity. WGSL has no implicit
 ;; coercion, so using it as a number has to say (f32 k).
-(set! wgsl-counter 0)
+(wgsl-reset-counter!)
 (assert-true "the index is a u32, converted only when asked"
              (string-contains? (wgsl-body '(fold-i 4 0.0 (k acc) (f32 k)) '() "")
                                "acc_2 = f32(k_1);"))
@@ -356,7 +356,7 @@
 ;; The shape that matters: the body's own let-lifts belong INSIDE the loop.
 ;; Hoisting them, as every other form here does, would evaluate them once
 ;; against the first index and reuse the answer for every iteration.
-(set! wgsl-counter 0)
+(wgsl-reset-counter!)
 (define fsrc
   (wgsl-body '(fold-i 3 0.0 (k acc) (let ((d (obs k))) (+ acc d))) '() ""))
 (assert-true "the accumulator is a var, seeded before the loop"
@@ -370,7 +370,7 @@
 
 ;; Nesting is the real requirement — the sensor model is a fold over rays
 ;; whose body is a fold over walls.
-(set! wgsl-counter 0)
+(wgsl-reset-counter!)
 (define nsrc (wgsl-body '(fold-i 41 0.0 (k acc)
                            (+ acc (fold-i 12 9.0 (w best) (min best (f32 w)))))
                         '() ""))
@@ -397,7 +397,7 @@
 ;; parameter both where it is declared and where the body refers to it,
 ;; and the function's own name.
 
-(set! wgsl-counter 0)
+(wgsl-reset-counter!)
 (assert-true "a hyphenated local is underscored"
              (string-contains? (wgsl-body '(let ((my-var 1.0)) (* my-var 2.0)) '() "")
                                "my_var_1"))
@@ -416,12 +416,12 @@
 ;; A hyphen is not the only offender, and the others are commoner still: a
 ;; WGSL identifier admits letters, digits and underscore, while `outside?`
 ;; and `set!` are how Scheme habitually spells a predicate and a mutator.
-(set! wgsl-counter 0)
+(wgsl-reset-counter!)
 (assert-true "a question mark is escaped"
              (string-contains?
               (wgsl-body '(let ((outside? (< time 1.0))) (if outside? 1.0 2.0)) E "")
               "outside_p_1"))
-(set! wgsl-counter 0)
+(wgsl-reset-counter!)
 (assert-true "and a bang, distinctly"
              (string-contains? (wgsl-body '(let ((fill! 1.0)) (* fill! 2.0)) '() "")
                                "fill_b_1"))
@@ -580,16 +580,17 @@
 (assert-true "over a runtime var, which is the whole trick"
              (string-contains? (wgsl-definitions-source) "var z : f32 = 0.0;"))
 
-;;--- loading the compiler twice must not forget anything -----------------
-;; Every table here is module state, and a plain (define t '()) re-runs on
-;; a second load and resets it. Transitive double-loading is the normal
-;; case once more than one library wants the kernel compiler — lib/dist.scm
-;; and lib/wrangle.scm both do — so this silently discarded every
-;; signature and definition registered by whichever loaded first.
+;;--- importing the compiler again must not forget anything ---------------
+;; Every table here is library state. When this was a file, a plain
+;; (define t '()) re-ran on a second load and reset it, and transitive
+;; double-loading is the normal case once more than one library wants the
+;; kernel compiler — (vxs dist) and wrangle both do — so this silently
+;; discarded every signature and definition registered by whichever
+;; loaded first. A library loads once.
 
-(assert-true "a signature registered before a reload survives it"
-             (begin (load "lib/wgsl.scm")
-                    (if (wgsl-signature 'curve-elem) #t #f)))
+(import (vxs wgsl))
+(assert-true "a signature registered before a second import survives it"
+             (if (wgsl-signature 'curve-elem) #t #f))
 (assert-true "and so does its definition"
              (string-contains? (wgsl-definitions-source) "fn curve_elem("))
 
@@ -601,7 +602,7 @@
 ;; browser could see — so leaving these behind would fail it with a
 ;; promise this file made and cannot keep.
 ;;
-;; They used to be cleared by accident, because loading lib/wgsl.scm a
+;; They used to be cleared by accident, because loading lib/vxs/wgsl.scm a
 ;; second time reset the table. It no longer does.
 ;;--- n-ary forms, and the arity wall ------------------------------------
 ;; Every table-driven form used to read its fixed argument count BLINDLY:
