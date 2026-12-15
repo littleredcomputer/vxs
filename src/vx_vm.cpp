@@ -74,6 +74,47 @@ static std::string format_float(float x) {
   return s;
 }
 
+// The datum a record's type says to print in its place, if it has a
+// write procedure and the procedure answers. The printer is const and the
+// procedure is Scheme, so this is where printing may run code. It does
+// not when the fiber is already failing (an error message is being made).
+// format_value stops calling it past a modest depth (a procedure whose
+// datum holds its own record).
+// A procedure that fails, or answers with a record, leaves the record
+// printed raw, as #<name field ...>, and the fiber as it was: printing
+// must not be what kills a program, nor what hides the error it reports.
+bool VM::record_write_hook(Value v, Value &datum) const {
+  Value w = record_type_slot(v, RECORD_TYPE_WRITE);
+  if (w.is_false()) return false;
+  if (current_fiber && current_fiber->state == Fiber::State::Error) return false;
+  VM *self = const_cast<VM *>(this);
+  Fiber *f = current_fiber;
+  const Fiber::State state = f ? f->state : Fiber::State::Running;
+  const std::string message = f ? f->error_message : std::string();
+  const std::string last = last_error;
+  const size_t frames = f ? f->frames.size() : 0, stack = f ? f->stack.size() : 0;
+  const size_t handlers = f ? f->handlers.size() : 0, winders = f ? f->winders.size() : 0;
+  datum = self->call_value(w, 1, &v);
+  if (f && f->state == Fiber::State::Error) {
+    // A failed call leaves its frames on the fiber: put it back as it was,
+    // running what the procedure left to clean up, as an escape would.
+    f->frames.resize(frames);
+    f->stack.resize(stack);
+    f->handlers.resize(handlers);
+    f->state = Fiber::State::Running;
+    self->run_pending_winders(*f, winders);
+    f->state = state;
+    f->error_message = message;
+    self->last_error = last;
+    return false;
+  }
+  if (!f && !last_error.empty() && last_error != last) {   // failed on a scratch fiber
+    self->last_error = last;
+    return false;
+  }
+  return !Heap::is_record(datum);
+}
+
 std::string VM::format_value(Value v) const {
   if (v.is_int()) {
     return std::to_string(v.as_int());
@@ -192,6 +233,25 @@ std::string VM::format_value(Value v) const {
       }
       case ObjType::Record: {
         ObjRecord *rec = obj->as<ObjRecord>();
+        // A record type's own record prints as the type.
+        if (rec->tag == record_type_tag) return "#<record-type " + format_value(rec->fields[0]) + ">";
+        // A type with a write procedure prints as the datum it gives.
+        // The depth counts the printing of the datum too, which is where a
+        // datum holding its own record would recurse.
+        Value datum;
+        if (write_hook_depth < 32) {
+          ++write_hook_depth;
+          const bool hooked = record_write_hook(v, datum);
+          std::string out;
+          if (hooked) {
+            VM *self = const_cast<VM *>(this);
+            self->push_temp_root(&datum);   // printing it may run more hooks, which allocate
+            out = format_value(datum);
+            self->pop_temp_root();
+          }
+          --write_hook_depth;
+          if (hooked) return out;
+        }
         // R7RS spells type names <point>, and #<<point> 3 4> reads badly.
         // Strip the brackets the convention adds rather than making every
         // caller pass a second, undecorated name.
@@ -498,6 +558,7 @@ void VM::mark_roots(Heap &h) {
   h.mark_value(current_in_port);
   h.mark_value(current_out_port);
   h.mark_value(current_params);
+  h.mark_value(record_type_tag);
   for (const auto &kv : globals) {
     h.mark_value(kv.second);
   }
@@ -893,6 +954,14 @@ restart:
       case OP_CALL: {
         uint8_t argc = *ip++;
         Value callee = f.top(argc);
+        // An applicable record gives way to its type's apply procedure,
+        // with itself first. One type test here; the rest is out of line.
+        if (Heap::is_record(callee)) [[unlikely]] {
+          const int n = spread_applicable_record(f, argc);
+          if (n < 0) return StepResult::Error;
+          argc = static_cast<uint8_t>(n);
+          callee = f.top(argc);
+        }
 
         if (Heap::is_subr(callee)) {
           ObjSubr *subr = callee.as_ptr<ObjSubr>();
@@ -971,6 +1040,12 @@ restart:
       case OP_TAIL_CALL: {
         uint8_t argc = *ip++;
         Value callee = f.top(argc);
+        if (Heap::is_record(callee)) [[unlikely]] {
+          const int n = spread_applicable_record(f, argc);
+          if (n < 0) return StepResult::Error;
+          argc = static_cast<uint8_t>(n);
+          callee = f.top(argc);
+        }
 
         auto return_tail_val = [&](Value res) -> bool {
           f.stack.resize(frame->stack_base);
@@ -4695,6 +4770,23 @@ void VM::init_primitives() {
     return rv;
   }, 2, UINT32_MAX));
 
+  // (%make-record-type name apply write): a record type's descriptor, a
+  // record of the VM's record_type_tag. apply and write are procedures
+  // (a closure or a primitive) or #f.
+  record_type_tag = heap.cons(Value::from_symbol_id(intern("record-type")), Value::nil());
+  def_global("%make-record-type", heap.make_subr("%make-record-type", [](VM &vm, uint32_t, Value *args) -> Value {
+    for (int i : {1, 2})
+      if (!args[i].is_false() && !Heap::is_closure(args[i]) && !Heap::is_subr(args[i]))
+        return vm.contract_violation("define-record-type",
+                                     std::string(i == 1 ? ":apply" : ":write") +
+                                         " takes a procedure, got " + vm.format_value(args[i]));
+    Value d = vm.heap.make_record(vm.record_type_tag, Value::from_symbol_id(vm.intern("record-type")));
+    auto *rec = d.as_ptr<ObjRecord>();
+    rec->fields = {args[0], args[1], args[2]};
+    vm.heap.note_extra_bytes(rec->fields.capacity() * sizeof(Value));
+    return d;
+  }, 3, 3));
+
   def_global("record?", heap.make_subr("record?", [](VM &, uint32_t, Value *args) -> Value {
     return Heap::is_record(args[0]) ? Value::boolean_true() : Value::boolean_false();
   }, 1, 1));
@@ -7477,8 +7569,9 @@ void VM::init_primitives() {
   // The one place that must NOT use it is `force`, which needs "is this a
   // delayed computation?" — a different question, and the reason force
   // tests is_closure directly. See the comment there.
-  def_global("procedure?", heap.make_subr("procedure?", [](VM &, uint32_t, Value *args) -> Value {
-    return Value::from_bool(Heap::is_closure(args[0]) || Heap::is_subr(args[0]) || args[0].is_keyword() || Heap::is_map(args[0]) || Heap::is_vector(args[0]));
+  def_global("procedure?", heap.make_subr("procedure?", [](VM &vm, uint32_t, Value *args) -> Value {
+    return Value::from_bool(Heap::is_closure(args[0]) || Heap::is_subr(args[0]) || args[0].is_keyword() ||
+                            Heap::is_map(args[0]) || Heap::is_vector(args[0]) || vm.is_applicable_record(args[0]));
   }, 1, 1));
 
   // THE definition of force — do not add a Scheme one to the prelude. One

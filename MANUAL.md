@@ -1297,6 +1297,59 @@ was public, and a record printed as `[(record-type <point>) 3 4]`. The
 second is what decided it — a type you can dismantle with an ordinary
 vector write is not a floor to build on.
 
+#### Options: `:apply` and `:write`
+
+After the fields, a record type may say how its instances are called and
+how they print:
+
+```scheme
+(define-record-type <up>
+  (make-up v) up?
+  (v up-components)
+  :apply (lambda (s . args)                 ; (s x ...) is this, with s first
+           (make-up (vector-map (lambda (f) (apply f args)) (up-components s))))
+  :write (lambda (s)                        ; s prints as this datum
+           (cons 'up (vector->list (up-components s)))))
+
+(define path (make-up (vector (lambda (t) (* 2 t)) square)))
+(path 3)          ; => (up 6 9)
+(map path '(1 2)) ; => ((up 2 1) (up 4 4))
+(procedure? path) ; => #t
+```
+
+Both belong to the type, as Racket's `prop:procedure` and
+`prop:custom-write` do. Field specs are lists, so a keyword after them is
+unambiguous; a form without options is R7RS's, unchanged. Each option is
+a procedure (a closure or a primitive), and an option may name the form's
+own accessors: `:write direct-x` works, because the type is defined last.
+
+- **`:apply`** makes an instance callable, everywhere a procedure is:
+  a call, a tail call, `apply`, `map` and the other higher-order
+  primitives. `procedure?` says `#t`. The instance comes first, then the
+  arguments. Emmy's applicable things (literal functions, operators,
+  structures, series, polynomials) are all of this kind.
+- **`:write`** gives a datum, printed in the instance's place by `write`,
+  `display` and the REPL. The printer writes the datum's parts, so nested
+  instances print by their own procedures. A procedure that fails, or
+  answers with a record, leaves the instance printed raw (`#<up ...>`) and
+  the program running: printing must not be what kills a program, nor
+  what hides the error it reports. One whose datum holds its own instance
+  stops after 32 levels. While an error message is being made, a record
+  prints raw.
+
+The type itself is a record (its descriptor), which prints as
+`#<record-type <up>>`; nothing outside the VM can take it apart.
+
+**What a call costs.** The call instruction tests for a record before
+anything else, and hands the rest to a procedure out of line, which
+inserts the instance as the first argument. Ordinary calls do not pay for
+it: measured on a loop of two million four-argument calls, within noise
+(median 212 against 210 ms). Two shapes that look as cheap were not, each
+costing every call 3 to 6 percent: the record test placed after the
+others with a jump back to the top, and the out-of-line procedure taking
+the call's argument count and callee by reference, which keeps them out
+of registers.
+
 ---
 
 ### `case-lambda`

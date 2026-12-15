@@ -543,6 +543,60 @@ struct VM {
   Value current_out_port = Value::unspecified();
   Value current_params = Value::nil();   // parameter bindings outside any fiber
 
+  // The tag of every record type's own record. A record type is a record
+  // (its descriptor) whose fields are its name, the procedure that calls
+  // an instance, and the one that gives an instance's printed form (#f
+  // for none); see %make-record-type. A descriptor is a record rather
+  // than a list for the reason records are a heap type at all: nothing
+  // outside the VM can take it apart.
+  Value record_type_tag = Value::unspecified();
+  static constexpr size_t RECORD_TYPE_APPLY = 1, RECORD_TYPE_WRITE = 2;
+  // How deep the printer is in write procedures, so that one which prints
+  // its own record cannot recurse forever.
+  mutable int write_hook_depth = 0;
+
+  // Field i of v's record type, or #f if v is no record or its type has
+  // no descriptor.
+  inline Value record_type_slot(Value v, size_t i) const {
+    if (!Heap::is_record(v)) return Value::boolean_false();
+    Value t = v.as_ptr<ObjRecord>()->tag;
+    if (!Heap::is_record(t)) return Value::boolean_false();
+    ObjRecord *d = t.as_ptr<ObjRecord>();
+    return d->tag == record_type_tag ? d->fields[i] : Value::boolean_false();
+  }
+  inline bool is_applicable_record(Value v) const {
+    return !record_type_slot(v, RECORD_TYPE_APPLY).is_false();
+  }
+
+  // An applicable record as the callee of a call on f: its type's apply
+  // procedure takes its place, with the record itself as the first
+  // argument, so (s x) is (apply-proc s x). The window grows by one slot.
+  // False, with the fiber in error, if the window is already full.
+  // An applicable record as the callee of a call on f, the callee being
+  // f.top(argc): its type's apply procedure takes its place, with the
+  // record itself as the first argument, so (s x) is (apply-proc s x).
+  // Answers the call's new argument count: argc itself if the callee is
+  // no applicable record, one more once spread, or -1 with the fiber in
+  // error. Out of line and cold, and by value: argc and callee stay in
+  // registers in the dispatch loop, where even a reference to them, or a
+  // jump back, cost every call several percent.
+  __attribute__((noinline, cold)) int spread_applicable_record(Fiber &f, uint8_t argc) {
+    Value callee = f.top(argc);
+    Value proc = record_type_slot(callee, RECORD_TYPE_APPLY);
+    if (proc.is_false()) return argc;
+    if (argc == UINT8_MAX) {
+      f.state = Fiber::State::Error;
+      f.error_message = "[VM Error] too many arguments to call " + format_value(callee);
+      return -1;
+    }
+    f.push(Value::unspecified());
+    const size_t at = f.stack.size() - argc - 2;   // the callee's slot
+    for (size_t i = f.stack.size() - 1; i > at + 1; --i) f.stack[i] = f.stack[i - 1];
+    f.stack[at + 1] = callee;
+    f.stack[at] = proc;
+    return argc + 1;
+  }
+
   // The fiber's own binding when it has one, the VM's otherwise. Every
   // reader of "the current port" must come through these two, or it will
   // see one fiber's redirection from inside another.
@@ -834,6 +888,14 @@ struct VM {
     } else if (is_accessor(fn)) {
       if (argc >= 1) return apply_accessor(fn, argc, args);
       error = std::string(accessor_kind(fn)) + " procedure requires at least 1 argument";
+    } else if (is_applicable_record(fn)) {
+      // As the CALL instruction does: the type's apply procedure, with the
+      // record first. All of these are rooted by our caller.
+      std::vector<Value> with_self;
+      with_self.reserve(argc + 1);
+      with_self.push_back(fn);
+      with_self.insert(with_self.end(), args, args + argc);
+      return call_value(record_type_slot(fn, RECORD_TYPE_APPLY), argc + 1, with_self.data());
     } else {
       error = "Attempted to call non-procedure: " + format_value(fn);
     }
@@ -1206,6 +1268,7 @@ public:
 
   // String formatting / printing
   std::string format_value(Value v) const;
+  bool record_write_hook(Value v, Value &datum) const;
   void display_value(Value v, std::ostream &os) const;
 
 private:

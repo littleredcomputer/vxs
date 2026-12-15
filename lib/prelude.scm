@@ -109,7 +109,8 @@
 ;; [(record-type <point>) 3 4]. The second is what decided it: a type you
 ;; can dismantle with an ordinary vector write is not a floor to build on.
 ;;
-;; The tag is a fresh object per definition, so identity is by eq? and two
+;; The type is a fresh descriptor per definition (itself a record, which
+;; nothing outside the VM can take apart), so identity is by eq? and two
 ;; record types sharing a name stay distinct. Fields are fixed indices, so
 ;; an accessor is one indexed read rather than the linear scan a map
 ;; lookup would be.
@@ -121,8 +122,22 @@
 ;; Explicit gensyms, for the same reason case-lambda needs them: the
 ;; accessors are built by a nested backquote, and sym# would rewrite per
 ;; template rather than consistently across them.
-(defmacro (define-record-type type-name ctor-spec pred . field-specs)
-  (let* ((ctor-name   (car ctor-spec))
+(defmacro (define-record-type type-name ctor-spec pred . specs)
+  (let* ((field-specs (let take ((s specs))
+                        (if (and (pair? s) (pair? (car s))) (cons (car s) (take (cdr s))) '())))
+         ;; After the fields, options: :apply proc makes an instance
+         ;; callable, (s x ...) being (proc s x ...); :write proc gives the
+         ;; datum printed in an instance's place.
+         (options (list-tail specs (length field-specs)))
+         (option (lambda (k)
+                   (let find ((o options))
+                     (cond ((null? o) #f)
+                           ((and (memq (car o) '(:apply :write)) (pair? (cdr o)))
+                            (if (eq? (car o) k) (cadr o) (find (cddr o))))
+                           (else (error "define-record-type: expected :apply or :write and a procedure, got"
+                                        o))))))
+         (_options (begin (option :apply) #t))
+         (ctor-name   (car ctor-spec))
          (ctor-args   (cdr ctor-spec))
          (field-names (map car field-specs))
          ;; R7RS's constructor spec is a PROPER list of field names. A rest
@@ -149,9 +164,6 @@
                              ((eq? (car fs) f) i)
                              (else (loop (cdr fs) (+ i 1))))))))
     `(begin
-       ;; A fresh object per definition, so identity is by eq? and two
-       ;; record types sharing a name stay distinct.
-       (define ,type-name (list 'record-type ',type-name))
        (define (,pred ,r) (%record-is? ,r ,type-name))
        (define (,ctor-name ,@ctor-args)
          (%record ,type-name ',type-name
@@ -171,7 +183,12 @@
                                           (error ,(string-append (symbol->string mod) ": wrong type") ,r))
                                       (%record-set! ,r ,i ,v)))
                              '()))))
-               field-specs)))))
+               field-specs))
+       ;; A fresh descriptor per definition, so identity is by eq? and two
+       ;; record types sharing a name stay distinct. Defined last, so that
+       ;; an option may name this form's own accessors; the procedures
+       ;; above look the type up only when called.
+       (define ,type-name (%make-record-type ',type-name ,(option :apply) ,(option :write))))))
 
 ;;--- case-lambda --------------------------------------------------------
 ;; R7RS-small (originally SRFI 16, also in R6RS). A procedure with several

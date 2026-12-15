@@ -46,6 +46,7 @@
 (load "testcases/suite/36_machine_numbers.scm")
 (load "testcases/suite/37_m31.scm")
 (load "testcases/suite/38_parameters.scm")
+(load "testcases/suite/39_record_options.scm")
 
 (if (total-summary)
     (display "\n>>> ALL SUITES COMPLETED WITH ZERO ERRORS.\n\n")
