@@ -3205,7 +3205,7 @@ static std::string format_raised_value(const VM &vm, Value v) {
 // whole cost of a normal — bulk normals ran at ~1M/s against 185M/s for
 // bulk uniforms, a 185x gap that is entirely this polynomial.
 //
-// The coefficients are duplicated from lib/dist.scm's erfc-coefficients,
+// The coefficients are duplicated from lib/vxs/dist.scm's erfc-coefficients,
 // which layer 22 reads back out of the .wgsl text. This copy is pinned to
 // that one by asserting the two agree across a range — the same chain of
 // custody the native Threefry has to lib/vxs/threefry.scm.
@@ -5723,7 +5723,7 @@ void VM::init_primitives() {
   }, 3, 3));
 
   //--- erfc and friends ---------------------------------------------------
-  // See vxs_erfc above for why these are native. lib/dist.scm keeps a
+  // See vxs_erfc above for why these are native. lib/vxs/dist.scm keeps a
   // Scheme transcription beside the WGSL as the readable reference; layer
   // 22 asserts the two agree.
 

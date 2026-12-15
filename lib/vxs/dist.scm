@@ -21,8 +21,6 @@
 ;;; The generator itself is native — see rng-make / rng-u32! / rng-unit! in
 ;;; src/vx_vm.cpp, and the note there for why only the core moved down.
 
-(import (vxs threefry))   ; the portable reference the native core is checked against
-(import (vxs wgsl))       ; for define-dual — see the log densities below
 
 (define dist-pi 3.141592653589793)
 

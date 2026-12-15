@@ -33,7 +33,7 @@
 (define (plot-2dp x) (/ (round (* 100.0 x)) 100.0))
 
 ;; The posterior mean under linear probabilities — the :probs column
-;; importance-probs! installs, never :weights. lib/gen.scm's
+;; importance-probs! installs, never :weights. lib/vxs/gen.scm's
 ;; weighted-mean does its own logsumexp and expects the log form, so
 ;; calling it here would quietly exponentiate twice. The two scales used
 ;; to share one buffer, told apart by whether normalize-weights! had run

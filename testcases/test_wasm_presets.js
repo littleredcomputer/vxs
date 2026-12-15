@@ -156,7 +156,7 @@ const presets = {
 
 // curvefit is read from demos/, not copied. It is the one preset here that
 // RUNS TO COMPLETION rather than spawning a loop, and it covers a path
-// nothing else does: lib/gen.scm driven end to end, plus the 2D canvas
+// nothing else does: lib/vxs/gen.scm driven end to end, plus the 2D canvas
 // primitives, inside a single bounded evaluation.
 presets.curvefit = fs.readFileSync(
   path.join(__dirname, '..', 'demos', 'curvefit.scm'), 'utf8');

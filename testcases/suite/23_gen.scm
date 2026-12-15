@@ -1,5 +1,5 @@
 ;;----------------------------------------------------------------------
-;; Layer 23: generative functions over fibers (lib/gen.scm)
+;; Layer 23: generative functions over fibers (lib/vxs/gen.scm)
 ;;
 ;; A model is an ordinary procedure that calls `at` where it makes a
 ;; random choice. Nothing about it is transformed or declared — `at`
@@ -15,7 +15,7 @@
 ;;----------------------------------------------------------------------
 
 (load "testcases/test_framework.scm")
-(load "lib/gen.scm")
+(import (vxs gen) (vxs dist))
 
 (test-suite "23_gen: generative functions over fibers")
 
@@ -244,7 +244,7 @@
               'raised (guard (e (#t 'raised)) (importance (coin 10) {} 4 1)))
 
 ;;--- exponential and gamma are families a model can name ----------------
-;; lib/dist.scm had all four capabilities for both of these — sampler,
+;; lib/vxs/dist.scm had all four capabilities for both of these — sampler,
 ;; score, fill and buffer sum — and only the (distribution ...) binding was
 ;; missing, so a model could not name them and nothing said why. The
 ;; second parameter is a RATE in both halves.

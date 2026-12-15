@@ -1,6 +1,6 @@
 ;;; Property testing over generative functions.
 ;;;
-;;; A generator is an ordinary generative function (lib/gen.scm): it makes
+;;; A generator is an ordinary generative function (lib/vxs/gen.scm): it makes
 ;;; its random choices with `at`, and the trace that records them is the
 ;;; whole test case. That is Hypothesis's design, in Gen's terms: Hypothesis
 ;;; records the sequence of choices a generator made and shrinks THAT,
@@ -24,7 +24,7 @@
 ;;; the first case that failed. testcases/test_framework.scm builds for-all
 ;;; on it.
 
-(load "lib/gen.scm")
+(import (vxs gen))
 
 ;;--- settings -----------------------------------------------------------
 ;; Hypothesis's max_examples, and a seed. Each case draws from the Threefry
@@ -35,7 +35,7 @@
 (define-once prop-seed 0)
 
 ;;--- exact distributions ------------------------------------------------
-;; lib/dist.scm's families are real-valued, most of them f32 duals for the
+;; lib/vxs/dist.scm's families are real-valued, most of them f32 duals for the
 ;; device. These two are exact and host-only, so they have neither fill
 ;; nor sum.
 
@@ -258,7 +258,7 @@
 ;; address it takes the value `choices` holds there, if d can produce it;
 ;; failing that, the simplest value d has when `simplify` is set (a shrinker
 ;; replaying an edited trace); failing that, a fresh draw from k. A nested
-;; generator gets its own stream, by rng-split! as in lib/gen.scm, and the
+;; generator gets its own stream, by rng-split! as in lib/vxs/gen.scm, and the
 ;; choices recorded under its address.
 (define (prop-stepper choices k simplify)
   (let ((tr (map-copy {})))

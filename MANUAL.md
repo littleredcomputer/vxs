@@ -1581,7 +1581,7 @@ the library, and again when the binary starts.
 
 ## 5. Generative functions
 
-`lib/gen.scm`. A model is an ordinary procedure that calls `at` where it
+`lib/vxs/gen.scm`. A model is an ordinary procedure that calls `at` where it
 makes a random choice:
 
 ```scheme
@@ -1687,7 +1687,7 @@ it. That field is [§5c](#5c-staging-a-model-read-rather-than-run).
 
 ## 5a. Distributions on the host
 
-`lib/dist.scm` holds the samplers as a faithful port of `lib/stat.wgsl`,
+`lib/vxs/dist.scm` holds the samplers as a faithful port of `lib/stat.wgsl`,
 over a native Threefry core. The **log densities are no longer a port**:
 `logpdf-normal`, `logpdf-uniform`, `logpdf-flip` and `logpdf-exponential`
 are written once with `define-dual` ([§5c](#define-dual--one-definition-two-homes))
@@ -1756,7 +1756,7 @@ Every row is also a **family** a model can name — `uniform`, `normal`,
 capabilities into one object that can sit at an address
 ([§5](#5-generative-functions)). The row is what you call directly with a
 generator in hand; the family is what `at` is given. `exponential` and
-`gamma` took a while to get theirs: `lib/dist.scm` had all four for both
+`gamma` took a while to get theirs: `lib/vxs/dist.scm` had all four for both
 of them well before the binding existed, so a model simply could not name
 them, and nothing said why.
 
@@ -1955,7 +1955,7 @@ remains an additive change rather than a rewrite.
 
 `erfc`, `inv-erfc` and `inv-erf` are native as well. Every normal is
 inverse-CDF, so that polynomial *is* the cost of a normal — it was the
-whole 185× gap between bulk uniforms and bulk normals. `lib/dist.scm`
+whole 185× gap between bulk uniforms and bulk normals. `lib/vxs/dist.scm`
 keeps Scheme transcriptions as `erfc/reference` and friends, readable
 beside the WGSL and asserted against the natives by layer 22.
 

@@ -26,6 +26,7 @@
 
 (load "testcases/test_framework.scm")
 (load "lib/stage.scm")
+(import (vxs dist))
 
 (test-suite "25_scan: a trajectory staged from its source")
 

@@ -26,6 +26,7 @@
 ;; mh.scm before gpu.scm: it loads stage.scm, which loads wgsl.scm and
 ;; resets the terminal table that wrangle.scm registers `point` into.
 (load "lib/mh.scm")
+(import (vxs dist))
 (load "lib/gibbs.scm")
 (load "lib/gpu.scm")
 

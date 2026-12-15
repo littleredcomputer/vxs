@@ -31,7 +31,7 @@
 ;;   the whole of lib/rng.wgsl and lib/stat.wgsl — random_normal,
 ;;   random_uniform, random_gamma, random_flip
 ;;   the logpdf_* family, which is NOT in lib/stat.wgsl any more: those
-;;   are define-dual'd in lib/dist.scm and arrive through
+;;   are define-dual'd in lib/vxs/dist.scm and arrive through
 ;;   wgsl-definitions-source, so they are in scope for the same reason a
 ;;   define-gpu function is
 ;;   heat_colour(t), cool_colour(t) from lib/colour.wgsl — display ramps,
@@ -49,7 +49,7 @@
 ;; hand-written in lib/stat.wgsl: a kernel calling logpdf-normal needs
 ;; that definition emitted into the module, and this is where it comes
 ;; from now.
-(load "lib/dist.scm")
+(import (vxs dist))
 
 ;; For points-stride: the accessors below index the point buffer, so they
 ;; must agree with whatever fills it. Loading it here rather than trusting
@@ -74,7 +74,7 @@
 (wgsl-declare! 'random-exponential "random_exponential" '(:f32)         :f32)
 (wgsl-declare! 'random-gamma       "random_gamma"       '(:f32 :f32)     :f32)
 ;; No logpdf-* declarations here any more. They are define-dual'd in
-;; lib/dist.scm, which registers both the signature and the DEFINITION —
+;; lib/vxs/dist.scm, which registers both the signature and the DEFINITION —
 ;; declaring them again would assert a signature for a function this
 ;; module no longer contains the text of.
 (wgsl-declare! 'erfc               "erfc"               '(:f32)         :f32)

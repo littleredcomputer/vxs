@@ -24,7 +24,7 @@
 ;;; cannot stage is not broken, it just stays on the fiber path, which is
 ;;; the general case and remains the oracle.
 
-(load "lib/gen.scm")
+(import (vxs gen))
 (import (vxs wgsl))
 
 ;;--- the intermediate form ----------------------------------------------
@@ -62,7 +62,7 @@
 ;;--- which distributions may stage --------------------------------------
 ;; DERIVED, not listed. A family may stage exactly when its score is a
 ;; DUAL — one body, valid as Scheme and as kernel code — and the score of
-;; family F is logpdf-F, the naming regularity lib/dist.scm already
+;; family F is logpdf-F, the naming regularity lib/vxs/dist.scm already
 ;; declares load-bearing. So the question is asked of the dual registry
 ;; at the moment it matters, and becoming a dual IS joining: when
 ;; exponential's score was rewritten as a dual, the hand-kept list this
@@ -76,7 +76,7 @@
 ;;
 ;; The absences FALL OUT rather than being maintained, and the mechanism
 ;; has now been exercised in both directions: gamma and beta USED to be
-;; absent for want of an lgamma, and lib/dist.scm's lgamma-lanczos made
+;; absent for want of an lgamma, and lib/vxs/dist.scm's lgamma-lanczos made
 ;; them present without a line changing here. Nothing listed them, so
 ;; nothing had to be told.
 ;;

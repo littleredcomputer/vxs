@@ -31,6 +31,7 @@
 ;;; the identical cloud instead of making it flicker.
 
 (load "lib/gpu.scm")
+(import (vxs dist))
 
 (define N 60000)
 (define cam (make-camera))

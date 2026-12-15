@@ -33,6 +33,7 @@
 ;;; while going nowhere.
 
 (load "lib/stage.scm")
+(import (vxs dist))
 
 ;;--- what MH moves ------------------------------------------------------
 ;; The SCALAR choices, in source order. A batched choice is not a latent

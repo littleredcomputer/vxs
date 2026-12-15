@@ -1145,7 +1145,7 @@
 ;;
 ;; What this does NOT buy is NUMERICAL agreement: the device computes in
 ;; f32 and the VM in f64. That gap is deliberate and load-bearing — see
-;; lib/dist.scm's header on why the more precise side is the oracle — so a
+;; lib/vxs/dist.scm's header on why the more precise side is the oracle — so a
 ;; comparison across it is a measurement, not a test to be tightened until
 ;; it passes.
 ;;
@@ -1246,7 +1246,7 @@
    (map-keys wgsl-bodies)))
 
 ;; The Scheme half computes an :f32 parameter in f64, whatever it is
-;; handed: the host is the oracle (lib/dist.scm's header), and the device
+;; handed: the host is the oracle (lib/vxs/dist.scm's header), and the device
 ;; has nothing wider than f32. So each :f32 argument becomes a flonum on
 ;; entry. An exact one would otherwise compute exactly, where the device
 ;; rounds: (/ x 3) of an exact x is a ratio on the host and an f32 on the

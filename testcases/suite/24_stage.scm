@@ -12,7 +12,7 @@
 ;; precision a pass. That conflates two unrelated risks: whether the
 ;; compiler read the model correctly (a structural question, exactly
 ;; reproducible) and whether f32 agrees with f64 (a numerical question
-;; lib/dist.scm already characterises). Testing them together at 1e-6
+;; lib/vxs/dist.scm already characterises). Testing them together at 1e-6
 ;; means a structural bug small enough to hide under the tolerance passes.
 ;; So this layer tests the structural half alone, in f64, on both sides —
 ;; and it comes out bit-identical, because both paths sum the same terms
@@ -21,6 +21,7 @@
 
 (load "testcases/test_framework.scm")
 (load "lib/stage.scm")
+(import (vxs dist))
 
 (test-suite "24_stage: staging a model from its source")
 
@@ -208,7 +209,7 @@
              (refused? (lambda () (stage (uses-a-stranger 1.0)))))
 
 ;; Beta and gamma were the standing examples of a family with no device
-;; score, both for want of an lgamma. lib/dist.scm's lgamma-lanczos made
+;; score, both for want of an lgamma. lib/vxs/dist.scm's lgamma-lanczos made
 ;; them stage without a line changing in lib/stage.scm, because nothing
 ;; listed them -- which is the property those tests were really about.
 (define-gen (uses-beta) (at :p (beta 2.0 3.0)))

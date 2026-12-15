@@ -22,7 +22,6 @@
 ;;; can only be run. See MANUAL section 2 on where a fiber may suspend, and
 ;;; the note on `batch` below for where the two meet.
 
-(load "lib/dist.scm")
 
 ;;--- distributions ------------------------------------------------------
 ;; A vtable held as a RECORD rather than a `case` over symbols. The
@@ -65,9 +64,9 @@
                  (lambda (k view start n) (apply fill k view start n args))
                  (lambda (view start n)   (apply sum view start n args))))))
 
-;; The standard families, over lib/dist.scm.
+;; The standard families, over lib/vxs/dist.scm.
 ;;
-;; Exponential and gamma were the odd pair out: lib/dist.scm has had all
+;; Exponential and gamma were the odd pair out: lib/vxs/dist.scm has had all
 ;; four capabilities for both of them for some time, and only this binding
 ;; was missing — so a model could not name them at all, and nothing said
 ;; why. Both take their second parameter as a RATE, matching the sampler
@@ -154,7 +153,7 @@
 ;;
 ;; Both run identically on the fiber path. The second can also be staged.
 (defmacro (batch-i n spec body)
-  `(batch-i* ,n (lambda ,spec ,body)))
+  `((@@ (vxs gen) batch-i*) ,n (lambda ,spec ,body)))
 
 (define (batch-i* n f)
   (let ((form `(batch-i ,n)))
@@ -198,9 +197,9 @@
     ;; Curried rather than passing a state list to be destructured: it
     ;; avoids inventing a temporary name that could shadow one of the
     ;; model's own.
-    `(scan-i* ,n
-              (list ,@(map cadr states))
-              (lambda (,j) (lambda ,names (list ,@(map caddr states))))
+    `((@@ (vxs gen) scan-i*) ,n
+              ((@@ (vxs base) list) ,@(map cadr states))
+              (lambda (,j) (lambda ,names ((@@ (vxs base) list) ,@(map caddr states))))
               (lambda (,j) (lambda ,names ,body)))))
 
 (define (scan-i* n inits stepper scorer)
@@ -265,7 +264,7 @@
 ;; for anything that wants to READ the model rather than run it.
 (defmacro (define-gen spec . body)
   `(define ,(car spec)
-     (gf (lambda ,(cdr spec) ,@body) ',body ',(cdr spec))))
+     ((@@ (vxs gen) gf) (lambda ,(cdr spec) ,@body) ',body ',(cdr spec))))
 
 ;; A random choice. Yields (address thing) and receives back whatever the
 ;; driver decides the choice is.

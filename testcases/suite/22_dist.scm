@@ -1,5 +1,5 @@
 ;;----------------------------------------------------------------------
-;; Layer 22: distributions on the host (lib/dist.scm) and the native
+;; Layer 22: distributions on the host (lib/vxs/dist.scm) and the native
 ;; Threefry core behind them.
 ;;
 ;; These exist so the host can draw what the device draws. That is worth
@@ -18,7 +18,7 @@
 ;;----------------------------------------------------------------------
 
 (load "testcases/test_framework.scm")
-(load "lib/dist.scm")
+(import (vxs dist) (vxs threefry) (vxs wgsl))
 
 (test-suite "22_dist: host distributions and the native RNG core")
 
@@ -137,7 +137,7 @@
                   (wgsl-has? "0.99229") (wgsl-has? "0.04481")))
 (assert-true "and its Newton constant"  (wgsl-has? "1.12837916709551257"))
 ;; logpdf_normal is no longer hand-written there to drift FROM: it is
-;; define-dual'd in lib/dist.scm, so its constant has exactly one home and
+;; define-dual'd in lib/vxs/dist.scm, so its constant has exactly one home and
 ;; a transcription check would be checking nothing. What is worth
 ;; asserting instead is that the single source really reaches a device —
 ;; the emitted definition, rather than a copy of it.
@@ -1167,7 +1167,7 @@
                (and (close? 0.0 (logpdf-dirichlet p ones))
                     (close? 0.0 (logpdf-dirichlet q ones)))))
 
-;; Beta(a,b) IS Dirichlet(a,b) on its first component, and lib/dist.scm
+;; Beta(a,b) IS Dirichlet(a,b) on its first component, and lib/vxs/dist.scm
 ;; already has an independently written logpdf-beta. So the two must
 ;; agree — a check across two densities rather than against a hand
 ;; computation.

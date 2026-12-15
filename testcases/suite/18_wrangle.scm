@@ -21,6 +21,7 @@
 (load "lib/points.scm")
 (load "lib/wrangle.scm")
 (load "lib/gpu.scm")
+(import (vxs dist))
 
 (test-suite "18_wrangle: GPU compute over the point buffer")
 

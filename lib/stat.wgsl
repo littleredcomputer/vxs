@@ -6,8 +6,8 @@
 //
 // WHAT LIVES HERE NOW: the SAMPLERS, and only those. The scalar
 // log-densities (logpdf_normal, logpdf_flip, logpdf_uniform) used to sit
-// alongside them, transcribed by hand from lib/dist.scm and kept in step
-// by assertion. They are now written once, in lib/dist.scm, with
+// alongside them, transcribed by hand from lib/vxs/dist.scm and kept in step
+// by assertion. They are now written once, in lib/vxs/dist.scm, with
 // define-dual — the same body compiled for this device and run by the VM
 // — and reach a shader through wgsl-definitions-source rather than
 // through this text. Do not add a scalar logpdf here: it would be a

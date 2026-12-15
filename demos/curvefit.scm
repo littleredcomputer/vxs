@@ -4,7 +4,7 @@
 ;;; Ten noisy points came off a quadratic. Which quadratic?
 ;;;
 ;;; The model below is the whole answer, and there is no inference code
-;;; anywhere in this file. `importance` (lib/gen.scm) takes the model and
+;;; anywhere in this file. `importance` (lib/vxs/gen.scm) takes the model and
 ;;; the data and does the rest, because a model that calls `at` is a
 ;;; coroutine, and a coroutine can be driven by anything. The painting
 ;;; lives in lib/fitplot.scm so that it stays out of the way.
@@ -37,7 +37,7 @@
 ;;;
 ;;; WHY THERE IS A SEED. Particle i is drawn from (rng-make i SEED 0) —
 ;;; a pure function of its own index — so sample 37 is the same whether you
-;;; asked for 40 or 40,000, in any order. That is deliberate in lib/gen.scm
+;;; asked for 40 or 40,000, in any order. That is deliberate in lib/vxs/gen.scm
 ;;; and it is what makes a run reproducible without threading a generator
 ;;; through every call.
 ;;;
@@ -49,7 +49,7 @@
 ;;; for asking "was that just a good draw?". SEED is that knob. Change it
 ;;; for an entirely different set of guesses at the same K.
 
-(load "lib/gen.scm")
+(import (vxs gen))
 
 ;;--- knobs --------------------------------------------------------------
 

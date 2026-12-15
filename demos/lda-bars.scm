@@ -60,7 +60,7 @@
 ;;; log-joint gives the conditional as a ratio, by a route that shares no
 ;;; arithmetic with the formula above.
 
-(load "lib/dist.scm")
+(import (vxs dist))
 
 ;;--- the problem --------------------------------------------------------
 

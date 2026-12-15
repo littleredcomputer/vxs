@@ -26,6 +26,7 @@
 ;;; for every (i, k), unreduced, where the IR says "sum over i".
 
 (load "lib/stage.scm")
+(import (vxs dist))
 
 ;;--- the problem --------------------------------------------------------
 
