@@ -49,6 +49,15 @@ for f in "$LIBDIR"/*/*.scm; do
   printf ')VXSCM" },\n'
 done
 
+# A library (R7RS define-library) is lib/<its name>.sld, as deep as its
+# name: (vxs wgsl) is "vxs/wgsl.sld", (scheme base) "scheme/base.sld".
+for f in $(find "$LIBDIR" -name '*.sld' | sort); do
+  name="${f#"$LIBDIR"/}"
+  printf '  { "%s", R"VXSCM(\n' "$name"
+  cat "$f"
+  printf ')VXSCM" },\n'
+done
+
 printf '};\n\n'
 printf 'inline constexpr int VX_EMBEDDED_LIB_COUNT =\n'
 printf '    static_cast<int>(sizeof(VX_EMBEDDED_LIBS) / sizeof(VX_EMBEDDED_LIBS[0]));\n\n'

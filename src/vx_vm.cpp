@@ -3381,6 +3381,354 @@ static const char *embedded_lib_source(const std::string &path) {
   return nullptr;
 }
 
+// The source of a file `load` or a library names. On disk first, from the
+// current directory and the places the tests run from, so editing a file
+// takes effect without a rebuild; then a runtime override (the browser's
+// watch mode); then the copy compiled into the binary, which is all the
+// browser has.
+static bool find_source(VM &vm, const std::string &filename, std::string &code) {
+  std::ifstream file(filename);
+  if (!file.is_open()) file.open("testcases/" + filename);
+  if (!file.is_open()) file.open("../testcases/" + filename);
+  if (!file.is_open()) file.open("../" + filename);
+  if (file.is_open()) {
+    std::stringstream buf;
+    buf << file.rdbuf();
+    code = buf.str();
+    return true;
+  }
+  size_t slash = filename.find_last_of('/');
+  std::string base = (slash == std::string::npos) ? filename : filename.substr(slash + 1);
+  auto ov = vm.lib_overrides.find(base);
+  if (ov != vm.lib_overrides.end()) {
+    code = ov->second;
+    return true;
+  }
+  const char *embedded = embedded_lib_source(filename);
+  if (!embedded) return false;
+  code = embedded;
+  return true;
+}
+
+// --- Libraries (R7RS 5.6) ----------------------------------------------
+// See VM::Library for the representation. A library is loaded the first
+// time something imports it, from lib/ by its name: (vxs wgsl) is
+// lib/vxs/wgsl.sld. Its declarations run in order, its body form by form
+// as `load` runs a file, so a macro defined early is there for the forms
+// after it.
+
+namespace {
+
+// A form in a library body ended its fiber in error. The error is on the
+// fiber already; this unwinds the C++ frames between it and the primitive
+// that began the import, which returns and lets the fiber report it.
+struct LibraryAbort {};
+
+// While a library's body compiles and runs, free names resolve in it.
+struct InLibrary {
+  VM &vm;
+  VM::Library *saved;
+  InLibrary(VM &v, VM::Library *lib) : vm(v), saved(v.current_library) { v.current_library = lib; }
+  ~InLibrary() { vm.current_library = saved; }
+};
+
+// The directory of the library file being loaded, for include.
+std::string loading_dir;
+
+}  // namespace
+
+// "(vxs wgsl)" for (vxs wgsl): R7RS names a library by a list of
+// identifiers and exact non-negative integers.
+static std::string library_name(VM &vm, Value name, const std::string &who) {
+  std::string s = "(";
+  Value c = name;
+  for (bool first = true; Heap::is_cons(c); c = Heap::cdr(c), first = false) {
+    Value part = Heap::car(c);
+    if (!first) s += " ";
+    if (part.is_symbol()) {
+      s += vm.get_symbol_name(part.as_symbol_id());
+    } else if (part.is_int() && part.as_int() >= 0) {
+      s += std::to_string(part.as_int());
+    } else {
+      c = Value::boolean_false();
+      break;
+    }
+  }
+  if (!c.is_nil() || s == "(")
+    vm.raise_contract(who + ": a library name is a list of symbols and exact non-negative integers, got " +
+                      vm.format_value(name));
+  return s + ")";
+}
+
+// lib/vxs/wgsl.sld for (vxs wgsl).
+static std::string library_path(VM &vm, Value name) {
+  std::string path = "lib";
+  for (Value c = name; Heap::is_cons(c); c = Heap::cdr(c)) {
+    Value part = Heap::car(c);
+    path += "/" + (part.is_symbol() ? vm.get_symbol_name(part.as_symbol_id()) : std::to_string(part.as_int()));
+  }
+  return path + ".sld";
+}
+
+// Compile and run one form of a library body, in the library.
+static void library_eval(VM &vm, VM::Library *lib, Value form) {
+  InLibrary in(vm, lib);
+  Compiler compiler(vm);
+  ObjClosure *closure = compiler.compile_top_level(form);
+  vm.call_closure(closure, {});
+  if (vm.current_fiber && vm.current_fiber->state == Fiber::State::Error) throw LibraryAbort{};
+}
+
+// Every form of a source text, at top level, as `load` runs them.
+static void run_source(VM &vm, const std::string &code) {
+  Reader reader(vm, code);
+  while (true) {
+    Value form = reader.read_form();
+    if (form.is_eof()) break;
+    library_eval(vm, nullptr, form);
+  }
+}
+
+// The library `name` names, loading it if it is not loaded.
+static VM::Library &find_library(VM &vm, Value name, const std::string &who) {
+  std::string key = library_name(vm, name, who);
+  auto it = vm.libraries.find(key);
+  if (it == vm.libraries.end()) {
+    std::string path = library_path(vm, name);
+    std::string code;
+    if (!find_source(vm, path, code)) vm.raise_contract(who + ": no library " + key + " (looked for " + path + ")");
+    std::string saved = loading_dir;
+    loading_dir = path.substr(0, path.find_last_of('/') + 1);
+    try {
+      run_source(vm, code);
+    } catch (...) {
+      loading_dir = saved;
+      throw;
+    }
+    loading_dir = saved;
+    it = vm.libraries.find(key);
+    if (it == vm.libraries.end()) vm.raise_contract(who + ": " + path + " does not define " + key);
+  }
+  if (it->second->loading)
+    vm.raise_contract(who + ": " + key + " is still loading: it imports itself, through what it imports");
+  return *it->second;
+}
+
+static bool is_symbol_named(VM &vm, Value v, const char *name) {
+  return v.is_symbol() && vm.get_symbol_name(v.as_symbol_id()) == name;
+}
+
+static std::string spelling_of(VM &vm, Value v, const std::string &who) {
+  if (!v.is_symbol()) vm.raise_contract(who + ": expected an identifier, got " + vm.format_value(v));
+  return vm.get_symbol_name(v.as_symbol_id());
+}
+
+// The names an import set brings in, spelling and key, in order (R7RS
+// 5.6.1): a library's exports, narrowed by only and except, renamed by
+// prefix and rename, nested as deep as they are written.
+using ImportNames = std::vector<std::pair<std::string, std::string>>;
+
+static ImportNames import_set(VM &vm, Value set, const std::string &who) {
+  Value head = Heap::is_cons(set) ? Heap::car(set) : Value::boolean_false();
+  bool only = is_symbol_named(vm, head, "only"), except = is_symbol_named(vm, head, "except");
+  bool prefix = is_symbol_named(vm, head, "prefix"), rename = is_symbol_named(vm, head, "rename");
+  if (!(only || except || prefix || rename)) {
+    VM::Library &lib = find_library(vm, set, who);
+    ImportNames names(lib.exports.begin(), lib.exports.end());
+    std::sort(names.begin(), names.end());
+    return names;
+  }
+  Value rest = Heap::cdr(set);
+  if (!Heap::is_cons(rest)) vm.raise_contract(who + ": expected an import set in " + vm.format_value(set));
+  ImportNames names = import_set(vm, Heap::car(rest), who);
+  Value args = Heap::cdr(rest);
+  auto find = [&](const std::string &n) {
+    auto it = std::find_if(names.begin(), names.end(), [&](const auto &p) { return p.first == n; });
+    if (it == names.end()) vm.raise_contract(who + ": " + n + " is not in " + vm.format_value(Heap::car(rest)));
+    return it;
+  };
+  if (only) {
+    ImportNames kept;
+    for (Value c = args; Heap::is_cons(c); c = Heap::cdr(c)) kept.push_back(*find(spelling_of(vm, Heap::car(c), who)));
+    return kept;
+  }
+  if (except) {
+    for (Value c = args; Heap::is_cons(c); c = Heap::cdr(c)) names.erase(find(spelling_of(vm, Heap::car(c), who)));
+    return names;
+  }
+  if (prefix) {
+    if (!Heap::is_cons(args)) vm.raise_contract(who + ": prefix takes an identifier");
+    std::string p = spelling_of(vm, Heap::car(args), who);
+    for (auto &n : names) n.first = p + n.first;
+    return names;
+  }
+  for (Value c = args; Heap::is_cons(c); c = Heap::cdr(c)) {
+    Value pair = Heap::car(c);
+    if (!Heap::is_cons(pair) || !Heap::is_cons(Heap::cdr(pair)))
+      vm.raise_contract(who + ": rename takes (old new) pairs, got " + vm.format_value(pair));
+    find(spelling_of(vm, Heap::car(pair), who))->first = spelling_of(vm, Heap::car(Heap::cdr(pair)), who);
+  }
+  return names;
+}
+
+// Bring the names an import set gives into a library's scope, or the top
+// level's. R7RS 5.6.1: one name imported with two bindings is an error.
+// At top level the later import wins, as a later definition does.
+static void import_into(VM &vm, VM::Library &into, Value set, const std::string &who) {
+  for (auto &[spelling, key] : import_set(vm, set, who)) {
+    auto it = into.scope.find(spelling);
+    if (it != into.scope.end() && it->second != key && &into != &vm.top_level)
+      vm.raise_contract(who + ": " + spelling + " is imported twice, as " + it->second + " and as " + key);
+    into.scope[spelling] = key;
+  }
+}
+
+static bool library_available(VM &vm, Value name) {
+  std::string code;
+  return vm.libraries.count(library_name(vm, name, "cond-expand")) || find_source(vm, library_path(vm, name), code);
+}
+
+// A cond-expand feature requirement (R7RS 4.2.1).
+static bool feature_holds(VM &vm, Value req) {
+  static const char *features[] = {"r7rs", "vxs", "ratios", "exact-closed", "else"};
+  if (req.is_symbol()) {
+    for (const char *f : features) if (is_symbol_named(vm, req, f)) return true;
+    return false;
+  }
+  if (!Heap::is_cons(req)) vm.raise_contract("cond-expand: not a feature requirement: " + vm.format_value(req));
+  Value head = Heap::car(req), args = Heap::cdr(req);
+  if (is_symbol_named(vm, head, "library")) return library_available(vm, Heap::car(args));
+  if (is_symbol_named(vm, head, "not")) return !feature_holds(vm, Heap::car(args));
+  bool is_and = is_symbol_named(vm, head, "and");
+  if (!is_and && !is_symbol_named(vm, head, "or"))
+    vm.raise_contract("cond-expand: not a feature requirement: " + vm.format_value(req));
+  for (Value c = args; Heap::is_cons(c); c = Heap::cdr(c))
+    if (feature_holds(vm, Heap::car(c)) != is_and) return !is_and;
+  return is_and;
+}
+
+// Each export as (name inside, name outside), parsed when it is declared,
+// so nothing from an included file need stay rooted.
+using Exports = std::vector<std::pair<std::string, std::string>>;
+
+static void library_declarations(VM &vm, VM::Library &lib, Value decls, Exports &exports);
+
+// The forms of each file an include names, relative to the library's file.
+static void library_include(VM &vm, VM::Library &lib, Value files, bool declarations,
+                            Exports &exports) {
+  for (Value c = files; Heap::is_cons(c); c = Heap::cdr(c)) {
+    if (!Heap::is_string(Heap::car(c))) vm.raise_contract("include: expected a file name, got " + vm.format_value(Heap::car(c)));
+    std::string path = loading_dir + std::string(Heap::car(c).as_ptr<ObjString>()->view());
+    std::string code;
+    if (!find_source(vm, path, code)) vm.raise_contract("include: cannot open " + path);
+    Reader reader(vm, code);
+    while (true) {
+      Value form = reader.read_form();
+      if (form.is_eof()) break;
+      if (declarations) {
+        // Rooted before the cons allocates: that allocation may collect.
+        Rooted read(vm.heap, form);
+        Rooted held(vm.heap, vm.heap.cons(read, Value::nil()));
+        library_declarations(vm, lib, held, exports);
+      } else {
+        library_eval(vm, &lib, form);
+      }
+    }
+  }
+}
+
+static void library_declarations(VM &vm, VM::Library &lib, Value decls, Exports &exports) {
+  for (Value c = decls; Heap::is_cons(c); c = Heap::cdr(c)) {
+    Value decl = Heap::car(c);
+    Value head = Heap::is_cons(decl) ? Heap::car(decl) : Value::boolean_false();
+    Value args = Heap::is_cons(decl) ? Heap::cdr(decl) : Value::nil();
+    if (is_symbol_named(vm, head, "export")) {
+      for (Value e = args; Heap::is_cons(e); e = Heap::cdr(e)) {
+        Value spec = Heap::car(e);
+        if (Heap::is_cons(spec) && is_symbol_named(vm, Heap::car(spec), "rename") && Heap::is_cons(Heap::cdr(spec)) &&
+            Heap::is_cons(Heap::cdr(Heap::cdr(spec))))
+          exports.emplace_back(spelling_of(vm, Heap::car(Heap::cdr(spec)), "export"),
+                               spelling_of(vm, Heap::car(Heap::cdr(Heap::cdr(spec))), "export"));
+        else
+          exports.emplace_back(spelling_of(vm, spec, "export"), spelling_of(vm, spec, "export"));
+      }
+    } else if (is_symbol_named(vm, head, "import")) {
+      for (Value s = args; Heap::is_cons(s); s = Heap::cdr(s)) import_into(vm, lib, Heap::car(s), "import");
+    } else if (is_symbol_named(vm, head, "begin")) {
+      for (Value f = args; Heap::is_cons(f); f = Heap::cdr(f)) library_eval(vm, &lib, Heap::car(f));
+    } else if (is_symbol_named(vm, head, "include") || is_symbol_named(vm, head, "include-ci")) {
+      library_include(vm, lib, args, false, exports);
+    } else if (is_symbol_named(vm, head, "include-library-declarations")) {
+      library_include(vm, lib, args, true, exports);
+    } else if (is_symbol_named(vm, head, "cond-expand")) {
+      for (Value k = args; Heap::is_cons(k); k = Heap::cdr(k)) {
+        Value clause = Heap::car(k);
+        if (!Heap::is_cons(clause)) vm.raise_contract("cond-expand: not a clause: " + vm.format_value(clause));
+        if (feature_holds(vm, Heap::car(clause))) {
+          library_declarations(vm, lib, Heap::cdr(clause), exports);
+          break;
+        }
+      }
+    } else {
+      vm.raise_contract("define-library: " + lib.name + " has a declaration it does not know: " + vm.format_value(decl));
+    }
+  }
+}
+
+// (define-library name declaration ...). Defining a library again
+// replaces it: its globals are redefined in place, so what imported it
+// sees the new definitions, as a REPL wants.
+static void define_library(VM &vm, Value form) {
+  Value rest = Heap::cdr(form);
+  if (!Heap::is_cons(rest)) vm.raise_contract("define-library: expected (define-library name declaration ...)");
+  std::string name = library_name(vm, Heap::car(rest), "define-library");
+  auto owned = std::make_unique<VM::Library>();
+  owned->name = name;
+  VM::Library *lib = owned.get();
+  vm.libraries[name] = std::move(owned);
+  try {
+    Exports exports;
+    library_declarations(vm, *lib, Heap::cdr(rest), exports);
+    for (const auto &[inside, outside] : exports) {
+      auto imported = lib->scope.find(inside);
+      std::string key = imported != lib->scope.end() ? imported->second : name + " " + inside;
+      if (!vm.globals.count(key) && !vm.macros.count(key))
+        vm.raise_contract("define-library: " + name + " exports " + inside + ", which it neither defines nor imports");
+      if (!lib->exports.emplace(outside, key).second)
+        vm.raise_contract("define-library: " + name + " exports " + outside + " twice");
+    }
+    lib->loading = false;
+  } catch (...) {
+    auto it = vm.libraries.find(name);
+    if (it != vm.libraries.end() && it->second.get() == lib) vm.libraries.erase(it);
+    throw;
+  }
+}
+
+std::string vxs_qualified_key(VM &vm, Value library, Value name, bool exported) {
+  const char *who = exported ? "@" : "@@";
+  std::string lib = library_name(vm, library, who);
+  std::string spelling = spelling_of(vm, name, who);
+  if (!exported) return lib == "(vxs base)" ? spelling : lib + " " + spelling;
+  auto it = vm.libraries.find(lib);
+  if (it == vm.libraries.end())
+    vm.raise_contract(std::string(who) + ": " + lib + " is not loaded; import it first");
+  auto e = it->second->exports.find(spelling);
+  if (e == it->second->exports.end())
+    vm.raise_contract(std::string(who) + ": " + lib + " does not export " + spelling);
+  return e->second;
+}
+
+// (vxs base): every global and macro that exists once the prelude has run.
+static void register_base_library(VM &vm) {
+  auto base = std::make_unique<VM::Library>();
+  base->name = "(vxs base)";
+  for (const auto &kv : vm.globals) base->exports.emplace(kv.first, kv.first);
+  for (const auto &kv : vm.macros) base->exports.emplace(kv.first, kv.first);
+  base->loading = false;
+  vm.libraries[base->name] = std::move(base);
+}
+
 void VM::init_primitives() {
   // 1. Math & Arithmetic
   // +, - and *: all fixnums, the common case, in int64 with every step
@@ -7484,45 +7832,36 @@ void VM::init_primitives() {
     return pair;
   }, 1, 1));
 
+  // What (define-library ...) and (import ...) compile to; see the
+  // compiler. A failure in a library's body is on the fiber already, and
+  // LibraryAbort only unwinds to here.
+  def_global("%define-library", heap.make_subr("%define-library", [](VM &vm, uint32_t, Value *args) -> Value {
+    try {
+      define_library(vm, args[0]);
+    } catch (const LibraryAbort &) {
+    }
+    return Value::unspecified();
+  }, 1, 1));
+
+  def_global("%import", heap.make_subr("%import", [](VM &vm, uint32_t, Value *args) -> Value {
+    try {
+      VM::Library &into = vm.current_library ? *vm.current_library : vm.top_level;
+      for (Value s = args[0]; Heap::is_cons(s); s = Heap::cdr(s)) import_into(vm, into, Heap::car(s), "import");
+    } catch (const LibraryAbort &) {
+    }
+    return Value::unspecified();
+  }, 1, 1));
+
   def_global("load", heap.make_subr("load", [](VM &vm, uint32_t, Value *args) -> Value {
     if (!Heap::is_string(args[0])) return Value::unspecified();
     std::string filename = std::string(args[0].as_ptr<ObjString>()->view());
-    std::ifstream file(filename);
-    if (!file.is_open()) file.open("testcases/" + filename);
-    if (!file.is_open()) file.open("../testcases/" + filename);
-    if (!file.is_open()) file.open("../" + filename);
-
     std::string code;
-    if (file.is_open()) {
-      std::stringstream buf;
-      buf << file.rdbuf();
-      code = buf.str();
-    } else {
-      // Fall back to the copy compiled into the binary. This is what makes
-      // (load "lib/wgsl.scm") mean the same thing in the browser, which has
-      // no filesystem at all, as it does natively. On-disk wins when it
-      // exists, so editing a lib and re-running natively picks up the edit
-      // without a rebuild.
-      // A runtime override beats the baked-in copy, so an edited library
-      // takes effect without a rebuild. Still loses to a real file on
-      // disk, which keeps native behaviour unchanged.
-      size_t slash = filename.find_last_of('/');
-      std::string base = (slash == std::string::npos) ? filename
-                                                      : filename.substr(slash + 1);
-      auto ov = vm.lib_overrides.find(base);
-      if (ov != vm.lib_overrides.end()) {
-        code = ov->second;
-      } else {
-      const char *embedded = embedded_lib_source(filename);
-      if (!embedded) {
-        if (vm.current_fiber) {
-          vm.current_fiber->state = Fiber::State::Error;
-          vm.current_fiber->error_message = "[VM Error] load: cannot open file " + filename;
-        }
-        return Value::unspecified();
+    if (!find_source(vm, filename, code)) {
+      if (vm.current_fiber) {
+        vm.current_fiber->state = Fiber::State::Error;
+        vm.current_fiber->error_message = "[VM Error] load: cannot open file " + filename;
       }
-      code = embedded;
-      }
+      return Value::unspecified();
     }
     Reader reader(vm, code);
     Value last_res = Value::unspecified();
@@ -7977,6 +8316,8 @@ void VM::init_primitives() {
       call_closure(cl, {});
     }
   }
+
+  register_base_library(*this);
 
   // Sweep any temporary artifacts from bootstrap evaluation
   collect_garbage();

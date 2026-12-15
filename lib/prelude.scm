@@ -22,6 +22,12 @@
 ;; kernel has quietly grown a dependency on it.
 ;;----------------------------------------------------------------------
 
+;; THE MACROS BELOW NAME WHAT THEY CALL as (@@ (vxs base) name). A macro's
+;; expansion is compiled where it is used, and a library sees only what it
+;; imports: (assert x) in a library that never imported `not` would
+;; otherwise call that library's `not`, or nothing. The qualified name
+;; reaches the built-in from anywhere. See "Libraries" in the MANUAL.
+
 ;; `force` is deliberately NOT here. It was a bootstrap snippet in
 ;; init_primitives reading (if (procedure? p) (p) p), placed BEFORE the C++
 ;; def_global("force", ...) that then silently overrode it — so it never
@@ -38,7 +44,7 @@
 ;; at all), but common enough across Schemes to be worth having in the
 ;; "things people reflexively reach for" sense.
 (defmacro (assert expr)
-  `(if (not ,expr) (error 'assert "assertion failed:" ',expr)))
+  `(if ((@@ (vxs base) not) ,expr) ((@@ (vxs base) error) 'assert "assertion failed:" ',expr)))
 
 ;;--- printing ------------------------------------------------------------
 ;; How many elements of a view to show. #f shows all of them.
@@ -164,9 +170,9 @@
                              ((eq? (car fs) f) i)
                              (else (loop (cdr fs) (+ i 1))))))))
     `(begin
-       (define (,pred ,r) (%record-is? ,r ,type-name))
+       (define (,pred ,r) ((@@ (vxs base) %record-is?) ,r ,type-name))
        (define (,ctor-name ,@ctor-args)
-         (%record ,type-name ',type-name
+         ((@@ (vxs base) %record) ,type-name ',type-name
                   ,@(map (lambda (f) (if (memq f ctor-args) f #f)) field-names)))
        ,@(apply append
           (map (lambda (spec)
@@ -174,21 +180,21 @@
                         (mod (if (pair? (cddr spec)) (caddr spec) #f))
                         (i (index-of fname)))
                    (cons `(define (,acc ,r)
-                            (if (not (,pred ,r))
-                                (error ,(string-append (symbol->string acc) ": wrong type") ,r))
-                            (%record-ref ,r ,i))
+                            (if ((@@ (vxs base) not) (,pred ,r))
+                                ((@@ (vxs base) error) ,(string-append (symbol->string acc) ": wrong type") ,r))
+                            ((@@ (vxs base) %record-ref) ,r ,i))
                          (if mod
                              (list `(define (,mod ,r ,v)
-                                      (if (not (,pred ,r))
-                                          (error ,(string-append (symbol->string mod) ": wrong type") ,r))
-                                      (%record-set! ,r ,i ,v)))
+                                      (if ((@@ (vxs base) not) (,pred ,r))
+                                          ((@@ (vxs base) error) ,(string-append (symbol->string mod) ": wrong type") ,r))
+                                      ((@@ (vxs base) %record-set!) ,r ,i ,v)))
                              '()))))
                field-specs))
        ;; A fresh descriptor per definition, so identity is by eq? and two
        ;; record types sharing a name stay distinct. Defined last, so that
        ;; an option may name this form's own accessors; the procedures
        ;; above look the type up only when called.
-       (define ,type-name (%make-record-type ',type-name ,(option :apply) ,(option :write))))))
+       (define ,type-name ((@@ (vxs base) %make-record-type) ',type-name ,(option :apply) ,(option :write))))))
 
 ;;--- case-lambda --------------------------------------------------------
 ;; R7RS-small (originally SRFI 16, also in R6RS). A procedure with several
@@ -212,7 +218,7 @@
 (defmacro (case-lambda . clauses)
   (let ((args (gensym)) (n (gensym)))
     `(lambda ,args
-       (let ((,n (length ,args)))
+       (let ((,n ((@@ (vxs base) length) ,args)))
          (cond
            ,@(map (lambda (clause)
                     (let* ((formals (car clause))
@@ -220,13 +226,13 @@
                            ;; (a b) accepts exactly 2; (a . r) accepts 1 or
                            ;; more; a bare symbol accepts anything.
                            (spec (let loop ((f formals) (k 0))
-                                   (cond ((null? f)   (list '= k))
-                                         ((symbol? f) (list '>= k))
+                                   (cond ((null? f)   (list '(@@ (vxs base) =) k))
+                                         ((symbol? f) (list '(@@ (vxs base) >=) k))
                                          (else (loop (cdr f) (+ k 1)))))))
                       (list (list (car spec) n (cadr spec))
-                            (list 'apply (cons 'lambda (cons formals body)) args))))
+                            (list '(@@ (vxs base) apply) (cons 'lambda (cons formals body)) args))))
                   clauses)
-           (else (error "case-lambda: no clause accepts this many arguments" ,n)))))))
+           (else ((@@ (vxs base) error) "case-lambda: no clause accepts this many arguments" ,n)))))))
 
 ;;--- define-once ---------------------------------------------------------
 ;; Common Lisp's defvar, under a name that says what it does: bind only
@@ -254,7 +260,7 @@
   (if (not (symbol? name))
       (error "define-once: takes a plain name — a function is file-owned, and a re-load should refresh it"
              name))
-  `(if (not (defined? ',name)) (begin (define ,name ,init))))
+  `(if ((@@ (vxs base) not) ((@@ (vxs base) defined?) ',name)) (begin (define ,name ,init))))
 
 ;;--- file and string port wrappers --------------------------------------
 ;; These are Scheme rather than C++ subrs because unwind-protect provides
@@ -343,9 +349,10 @@
 ;; normal exit, an escape or a raise alike (unwind-protect).
 (defmacro (parameterize bindings . body)
   (let ((before (gensym)))
-    `(let ((,before (%parameterize! (list ,@(map (lambda (b) `(cons ,(car b) ,(cadr b))) bindings)))))
+    `(let ((,before ((@@ (vxs base) %parameterize!)
+                     ((@@ (vxs base) list) ,@(map (lambda (b) `((@@ (vxs base) cons) ,(car b) ,(cadr b))) bindings)))))
        (unwind-protect (let () ,@body)
-         (%unparameterize! ,before)))))
+         ((@@ (vxs base) %unparameterize!) ,before)))))
 
 (define (call-with-output-string proc)
   (let ((port (open-output-string)))

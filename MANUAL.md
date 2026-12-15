@@ -1492,6 +1492,91 @@ definition, so there is nothing a once-only function could protect.
 ⚠️ The cost, inherited from `defvar`: editing the *initializer* of a
 `define-once` does not take on a re-load. Restart the session to see it.
 
+A library (next section) loads once however many import it, so inside one
+a plain `define` already has the lifetime `define-once` gives a file.
+
+### Libraries: `define-library` and `import`
+
+R7RS's libraries (section 5.6). A library has its own names, says which
+it exports, and imports what it uses:
+
+```scheme
+(define-library (emmy generic)
+  (export + kind)
+  (import (except (scheme base) +))
+  (begin
+    (define (+ . xs) ...)          ; this library's +, not the built-in
+    (define (kind x) ...)))
+
+(import (emmy generic))            ; from here on, + is (emmy generic)'s
+(import (prefix (emmy generic) g:) ; or g:+, leaving + alone
+        (only (scheme write) display))
+```
+
+A library's file is `lib/` followed by its name: `(emmy generic)` is
+`lib/emmy/generic.sld`. It loads the first time something imports it,
+and only that once. `include` and `include-library-declarations` read
+files beside it. The browser finds the same files compiled into the
+binary, as `load` does.
+
+**A library sees only what it imports.** `(vxs base)` is every built-in,
+and `(scheme base)`, `(scheme write)`, `(scheme char)` and the rest are
+R7RS's names for them, as far as vxs has them. Each `lib/scheme/*.sld`
+lists in a comment the names it lacks. Special forms need no import:
+`define`, `lambda`, `if`, `let` and the rest are the compiler's, and
+every library has them.
+
+**What is an error, as R7RS has it:** importing one name with two
+bindings, defining a name the library imported, and `set!` on an import.
+A library that wants its own `get` imports `(except (vxs base) get)`.
+
+**The top level is looser.** It sees every built-in without an import.
+An `import` there brings names in for the forms after it, a later import
+of the same name wins, and a top-level `define` replaces an import, as a
+REPL wants. `import` belongs at top level and in a library's
+declarations, not inside a body.
+
+**Defining a library again replaces it.** Its globals are redefined in
+place, so code that imported it sees the new definitions without being
+compiled again.
+
+#### Macros, `@` and `@@`
+
+A `defmacro` in a library is exported and imported like any other name.
+Its expansion is compiled where it is used, so a name in the expansion
+means what it means there, not in the macro's library. To reach its own
+library, an expansion names it:
+
+```scheme
+(@ (emmy generic) kind)       ; what (emmy generic) exports as kind
+(@@ (emmy generic) helper)    ; its own helper, exported or not
+
+(defmacro (twice e) `(list ,e ((@@ (emmy generic) helper) ,e)))
+```
+
+These are Guile's forms, made for the same problem. The prelude's macros
+(`define-record-type`, `parameterize`, `case-lambda`, `assert`) and the
+compiler's own expansions (`case`, `do`, quasiquote) name the built-ins
+they call this way, so they work in a library that imported none of
+them.
+
+#### Cost
+
+Nothing at run time beyond a longer name. Every free name resolves when
+it compiles: `foo` in `(emmy generic)` is the global `(emmy generic) foo`,
+a name no reader can produce, and an import compiles to the exporter's
+global. A loop calling a library procedure measured 1.5% slower than the
+same loop at top level, from hashing the longer name on each global
+lookup.
+
+#### Not yet
+
+Phases, `syntax-rules`, `eval` with an environment, and `cond-expand`
+outside a library's declarations. A program compiled ahead of time
+(`-c`, `--emit-cpp`) runs its top-level `define-library` and `import`
+forms while it compiles, so that the forms after them compile against
+the library, and again when the binary starts.
+
 ---
 
 ## 5. Generative functions

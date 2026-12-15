@@ -304,7 +304,7 @@ private:
         if (upval != -1) {
           emit_op(OP_GET_UPVALUE, static_cast<uint16_t>(upval), chunk);
         } else {
-          uint16_t const_ix = add_constant(form, chunk);
+          uint16_t const_ix = add_constant(global_sym(form, name), chunk);
           emit_op(OP_GET_GLOBAL, const_ix, chunk);
         }
       }
@@ -331,8 +331,9 @@ private:
           Value def_body = Heap::cdr(rest);
 
           if (target.is_symbol()) {
+            Value key = defined_sym(target, "define");
             compile_expr(Heap::car(def_body), chunk, false);
-            uint16_t name_ix = add_constant(target, chunk);
+            uint16_t name_ix = add_constant(key, chunk);
             emit_op(OP_DEF_GLOBAL, name_ix, chunk);
             chunk.code.push_back(OP_UNSPECIFIED);
             return;
@@ -341,13 +342,14 @@ private:
             // body...))
             Value fn_name = Heap::car(target);
             require_name(fn_name, "define", "procedure name");
+            Value key = defined_sym(fn_name, "define");
             Value fn_args = Heap::cdr(target);
             uint32_t arity = 0;
             std::vector<UpvalueDesc> upvals;
             ObjClosure *closure =
                 compile_function(fn_args, def_body, arity, upvals);
             emit_closure(closure, upvals, chunk);
-            uint16_t name_ix = add_constant(fn_name, chunk);
+            uint16_t name_ix = add_constant(key, chunk);
             emit_op(OP_DEF_GLOBAL, name_ix, chunk);
             chunk.code.push_back(OP_UNSPECIFIED);
             return;
@@ -372,7 +374,9 @@ private:
             if (upval != -1) {
               emit_op(OP_SET_UPVALUE, static_cast<uint16_t>(upval), chunk);
             } else {
-              uint16_t name_ix = add_constant(var_sym, chunk);
+              if (vm.is_imported(name))
+                vm.raise_contract("set!: " + name + " is imported, and only its own library can change it");
+              uint16_t name_ix = add_constant(global_sym(var_sym, name), chunk);
               emit_op(OP_SET_GLOBAL, name_ix, chunk);
             }
           }
@@ -476,7 +480,7 @@ private:
           Value bindings = list(list(done_sym, F), list(res_sym, F),
                                 list(tmp_sym, F));
 
-          Value not_done = list(sym(vm.sym.s_not), done_sym);
+          Value not_done = list(root_ref("not"), done_sym);
           Value set_tmp  = list(sym(vm.sym.s_set), tmp_sym, expr);
           Value set_res  = list(sym(vm.sym.s_set), res_sym, tmp_sym);
           Value set_done = list(sym(vm.sym.s_set), done_sym, Value::boolean_true());
@@ -621,7 +625,7 @@ private:
 
           Value cond_clauses = clauses;
           if (!has_else) {
-            Value raise_call  = list(sym(vm.sym.s_raise), var);   // (raise var)
+            Value raise_call  = list(root_ref("raise"), var);   // (raise var)
             Value else_clause = list(sym(vm.sym.s_else), raise_call);
             std::vector<Value> cs;
             for (Value c = clauses; Heap::is_cons(c); c = Heap::cdr(c)) {
@@ -836,7 +840,7 @@ private:
 
           Value let_sym = Value::from_symbol_id(vm.intern("let"));
           Value set_sym = Value::from_symbol_id(vm.intern("set!"));
-          Value void_sym = Value::from_symbol_id(vm.intern("void"));
+          Value void_sym = root_ref("void");
           Value void_call = vm.heap.cons(void_sym, Value::nil());
 
           // Build (let ((v1 (void)) (v2 (void))...) (set! v1 e1) (set! v2
@@ -1017,7 +1021,7 @@ private:
             if (is_else) {
               cond_clauses.push_back(clause);
             } else {
-              Value test = list(sym(vm.sym.s_memv), k,
+              Value test = list(root_ref("memv"), k,
                                 list(sym(vm.sym.s_quote), datums));
               cond_clauses.push_back(call_form(test, body));
             }
@@ -1093,7 +1097,7 @@ private:
 
           Value let_sym = Value::from_symbol_id(vm.intern("let"));
           Value lambda_sym = Value::from_symbol_id(vm.intern("lambda"));
-          Value cwv_sym = Value::from_symbol_id(vm.intern("call-with-values"));
+          Value cwv_sym = root_ref("call-with-values");
 
           std::vector<std::pair<Value, Value>> clause_list; // (formals, expr)
           Value cur = clauses;
@@ -1333,35 +1337,60 @@ private:
             return;
           }
           std::string macro_name = vm.get_symbol_name(name_val.as_symbol_id());
+          std::string macro_key = vm.get_symbol_name(defined_sym(name_val, "defmacro").as_symbol_id());
           uint32_t arity = 0;
           std::vector<UpvalueDesc> upvals;
           ObjClosure *transformer =
               compile_function(params_val, body_val, arity, upvals, macro_name);
-          vm.macros[macro_name] = transformer;
+          vm.macros[macro_key] = transformer;
           chunk.code.push_back(OP_UNSPECIFIED);
           return;
         }
 
+        // (define-library name declaration ...) and (import set ...) run
+        // when the form runs, as load does: the forms after them compile
+        // once they have. Both belong at top level; a library body takes
+        // its imports in its declarations.
+        if (op_name == "define-library" || op_name == "import") {
+          if (vm.current_library)
+            vm.raise_contract(op_name + ": not inside a library body; a library imports in its declarations, as (import set ...) beside (begin ...)");
+          // The form goes to the primitive as it was read, not through
+          // quote, which would turn the body's [..] and {..} into literal
+          // vectors and maps before they are compiled.
+          compile_expr(root_ref(op_name == "import" ? "%import" : "%define-library"), chunk, false);
+          uint16_t const_ix = add_constant(op_name == "import" ? rest : form, chunk);
+          emit_op(OP_CONST, const_ix, chunk);
+          chunk.code.push_back(is_tail ? OP_TAIL_CALL : OP_CALL);
+          chunk.code.push_back(1);
+          return;
+        }
+
+        // (@ (lib name) id) names what lib exports as id; (@@ (lib name) id)
+        // names lib's own id, exported or not. A macro's expansion uses
+        // them to reach its own library from wherever it is used.
+        if (op_name == "@" || op_name == "@@") {
+          uint16_t const_ix = add_constant(qualified_sym(form), chunk);
+          emit_op(OP_GET_GLOBAL, const_ix, chunk);
+          return;
+        }
+
         // Check for user-defined macro in VM::macros
-        auto macro_it = vm.macros.find(op_name);
+        auto macro_it = vm.macros.find(vm.global_key(op_name));
         if (macro_it != vm.macros.end()) {
-          ObjClosure *transformer = macro_it->second;
-          std::vector<Value> raw_args;
-          Value cur_m = rest;
-          while (Heap::is_cons(cur_m)) {
-            raw_args.push_back(Heap::car(cur_m));
-            cur_m = Heap::cdr(cur_m);
-          }
-          Value expanded = vm.call_closure(transformer, raw_args);
-          if (expanded.is_unspecified() && !vm.last_error.empty()) {
-            std::cerr << "[Macro Error in " << op_name << "] " << vm.last_error
-                      << std::endl;
-          }
-          compile_expr(expanded, chunk, is_tail);
+          compile_macro_use(macro_it->second, op_name, rest, chunk, is_tail);
           return;
         }
       }
 
+      // ((@ lib name) arg ...) where name is a macro: expand it.
+      if (is_qualified(head)) {
+        auto macro_it = vm.macros.find(vm.get_symbol_name(qualified_sym(head).as_symbol_id()));
+        if (macro_it != vm.macros.end()) {
+          compile_macro_use(macro_it->second, vm.get_symbol_name(Heap::car(Heap::cdr(Heap::cdr(head))).as_symbol_id()),
+                            rest, chunk, is_tail);
+          return;
+        }
+      }
       // Standard Function Application: (callee arg1 arg2 ...)
       compile_expr(head, chunk, false);
       uint8_t argc = 0;
@@ -1375,6 +1404,63 @@ private:
       chunk.code.push_back(is_tail ? OP_TAIL_CALL : OP_CALL);
       chunk.code.push_back(argc);
     }
+  }
+
+  void compile_macro_use(ObjClosure *transformer, const std::string &op_name, Value rest,
+                         BytecodeChunk &chunk, bool is_tail) {
+    std::vector<Value> raw_args;
+    for (Value cur_m = rest; Heap::is_cons(cur_m); cur_m = Heap::cdr(cur_m)) raw_args.push_back(Heap::car(cur_m));
+    Value expanded = vm.call_closure(transformer, raw_args);
+    if (expanded.is_unspecified() && !vm.last_error.empty()) {
+      std::cerr << "[Macro Error in " << op_name << "] " << vm.last_error << std::endl;
+    }
+    compile_expr(expanded, chunk, is_tail);
+  }
+
+  // --- names and libraries -----------------------------------------------
+  // The symbol a free reference to `spelling` compiles to: its global key
+  // (see VM::Library). At top level, outside any import, that is the
+  // symbol itself.
+  Value global_sym(Value symbol, const std::string &spelling) {
+    std::string key = vm.global_key(spelling);
+    return key == spelling ? symbol : sym(vm.intern(key));
+  }
+
+  // The key a definition of `name` makes. In a library an import cannot be
+  // redefined (R7RS 5.6.1); at top level a definition replaces the import,
+  // as a REPL wants.
+  Value defined_sym(Value name, const char *who) {
+    std::string spelling = vm.get_symbol_name(name.as_symbol_id());
+    if (vm.current_library) {
+      if (vm.is_imported(spelling))
+        vm.raise_contract(std::string(who) + ": " + spelling + " is imported into " +
+                          vm.current_library->name + ", which cannot define it as well");
+    } else {
+      vm.top_level.scope.erase(spelling);
+    }
+    return global_sym(name, spelling);
+  }
+
+  // A reference to a built-in that no library or import can intercept:
+  // what the compiler's own expansions call.
+  Value root_ref(const char *name) {
+    return list(sym(vm.intern("@@")), list(sym(vm.intern("vxs")), sym(vm.intern("base"))),
+                sym(vm.intern(name)));
+  }
+
+  bool is_qualified(Value form) {
+    if (!Heap::is_cons(form) || !Heap::car(form).is_symbol()) return false;
+    const std::string &h = vm.get_symbol_name(Heap::car(form).as_symbol_id());
+    return h == "@" || h == "@@";
+  }
+
+  Value qualified_sym(Value form) {
+    Value rest = Heap::cdr(form);
+    if (!Heap::is_cons(rest) || !Heap::is_cons(Heap::cdr(rest)) || !Heap::car(Heap::cdr(rest)).is_symbol() ||
+        !Heap::cdr(Heap::cdr(rest)).is_nil())
+      vm.raise_contract("@: expected (@ (library name) identifier), got " + vm.format_value(form));
+    bool exported = vm.get_symbol_name(Heap::car(form).as_symbol_id()) == "@";
+    return sym(vm.intern(vxs_qualified_key(vm, Heap::car(rest), Heap::car(Heap::cdr(rest)), exported)));
   }
 
   uint16_t add_constant(Value v, BytecodeChunk &chunk) {
@@ -1596,12 +1682,12 @@ private:
       } else {
         Value expanded_elem = expand_quasiquote(elem, gensym_map, depth);
         v_parts.push_back(
-            vm.heap.cons(Value::from_symbol_id(vm.intern("list")),
+            vm.heap.cons(root_ref("list"),
                          vm.heap.cons(expanded_elem, Value::nil())));
       }
     }
-    Value append_sym = Value::from_symbol_id(vm.intern("append"));
-    Value list_to_vec_sym = Value::from_symbol_id(vm.intern("list->vector"));
+    Value append_sym = root_ref("append");
+    Value list_to_vec_sym = root_ref("list->vector");
     Value v_res_list = Value::nil();
     for (auto it = v_parts.rbegin(); it != v_parts.rend(); ++it) {
       v_res_list = vm.heap.cons(*it, v_res_list);
@@ -1649,7 +1735,7 @@ private:
       std::string sym = vm.get_symbol_name(head.as_symbol_id());
       if (sym == "quasiquote") {
         return vm.heap.cons(
-            Value::from_symbol_id(vm.intern("list")),
+            root_ref("list"),
             vm.heap.cons(vm.heap.cons(Value::from_symbol_id(vm.intern("quote")),
                                       vm.heap.cons(head, Value::nil())),
                          vm.heap.cons(expand_quasiquote(Heap::car(rest),
@@ -1661,7 +1747,7 @@ private:
           return Heap::car(rest);
         } else {
           return vm.heap.cons(
-              Value::from_symbol_id(vm.intern("list")),
+              root_ref("list"),
               vm.heap.cons(
                   vm.heap.cons(Value::from_symbol_id(vm.intern("quote")),
                                vm.heap.cons(head, Value::nil())),
@@ -1704,7 +1790,7 @@ private:
       } else {
         Value expanded_elem = expand_quasiquote(elem, gensym_map, depth);
         parts.push_back(
-            vm.heap.cons(Value::from_symbol_id(vm.intern("list")),
+            vm.heap.cons(root_ref("list"),
                          vm.heap.cons(expanded_elem, Value::nil())));
       }
       cur = Heap::cdr(cur);
@@ -1715,7 +1801,7 @@ private:
       parts.push_back(expanded_tail);
     }
 
-    Value append_sym = Value::from_symbol_id(vm.intern("append"));
+    Value append_sym = root_ref("append");
     Value res_list = Value::nil();
     for (auto it = parts.rbegin(); it != parts.rend(); ++it) {
       res_list = vm.heap.cons(*it, res_list);

@@ -362,6 +362,37 @@ using namespace vxs;
   return out.str();
 }
 
+// A program compiled whole, as AOT compiles it, still needs each import
+// to have happened before the forms after it compile: a library's names
+// resolve when they compile (see VM::Library). So the program's
+// top-level define-library and import forms run first, in the compiling
+// VM. The binary runs them again when it starts, in its own.
+static bool prepare_libraries(VM &vm, Value program) {
+  Rooted held(vm.heap, program);
+  Value forms = program;
+  if (!(Heap::is_cons(program) && Heap::car(program).is_symbol() &&
+        vm.get_symbol_name(Heap::car(program).as_symbol_id()) == "begin"))
+    forms = vm.heap.cons(program, Value::nil());
+  else
+    forms = Heap::cdr(program);
+  Rooted list(vm.heap, forms);
+  for (Value c = list; Heap::is_cons(c); c = Heap::cdr(c)) {
+    Value form = Heap::car(c);
+    if (!Heap::is_cons(form) || !Heap::car(form).is_symbol()) continue;
+    const std::string head = vm.get_symbol_name(Heap::car(form).as_symbol_id());
+    if (head != "import" && head != "define-library") continue;
+    Compiler compiler(vm);
+    ObjClosure *closure = compiler.compile_top_level(form);
+    Value result;
+    std::string err;
+    if (!vxs_run_top_level(vm, closure, result, err)) {
+      std::cerr << err << std::endl;
+      return false;
+    }
+  }
+  return true;
+}
+
 static bool compile_standalone(const std::string &input_path, const std::string &output_path) {
   std::ifstream file(input_path);
   if (!file.is_open()) {
@@ -375,6 +406,7 @@ static bool compile_standalone(const std::string &input_path, const std::string 
   VM compile_vm;
   Reader reader(compile_vm, scheme_code);
   Value form = reader.read_all_forms();
+  if (!prepare_libraries(compile_vm, form)) return false;
   Compiler compiler(compile_vm);
   ObjClosure *root_closure = compiler.compile_top_level(form);
 
@@ -494,6 +526,7 @@ int main(int argc, char **argv) {
       VM compile_vm;
       Reader reader(compile_vm, scheme_code);
       Value form = reader.read_all_forms();
+      if (!prepare_libraries(compile_vm, form)) return 1;
       Compiler compiler(compile_vm);
       ObjClosure *root_closure = compiler.compile_top_level(form);
 

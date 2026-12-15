@@ -442,6 +442,42 @@ struct VM {
   std::unordered_map<std::string, ObjClosure *> macros;
   uint32_t next_gensym_id = 1;
 
+  // --- Libraries: R7RS define-library and import ------------------------
+  // A library's names are globals under a QUALIFIED KEY, its name and the
+  // spelling: foo in (vxs wgsl) is the global "(vxs wgsl) foo". No reader
+  // can produce that symbol, so it cannot collide with a top-level name.
+  // The compiler resolves every free name to its key when it compiles, so
+  // a library's code runs exactly as top-level code does; nothing about a
+  // library exists at run time but its globals.
+  //
+  // (vxs base) is the built-ins, the globals and macros that exist once
+  // the prelude has run. Their keys are their spellings.
+  struct Library {
+    std::string name;                                      // "(vxs wgsl)"
+    std::unordered_map<std::string, std::string> scope;    // imported spelling -> key
+    std::unordered_map<std::string, std::string> exports;  // exported spelling -> key
+    bool loading = true;                                   // its body has not finished
+  };
+  std::unordered_map<std::string, std::unique_ptr<Library>> libraries;  // by name
+  Library top_level;                   // what the top level has imported
+  Library *current_library = nullptr;  // the library whose body is compiling or running
+
+  // The global key a free name means here: an import, else in a library
+  // its own qualified name, else the spelling itself.
+  inline std::string global_key(const std::string &spelling) const {
+    // [a b] and {k v} read as calls of these: reader syntax, not a name
+    // the library chose.
+    if (spelling == "%bracket-vector" || spelling == "%brace-map") return spelling;
+    const Library &env = current_library ? *current_library : top_level;
+    auto it = env.scope.find(spelling);
+    if (it != env.scope.end()) return it->second;
+    return current_library ? current_library->name + " " + spelling : spelling;
+  }
+  inline bool is_imported(const std::string &spelling) const {
+    const Library &env = current_library ? *current_library : top_level;
+    return env.scope.count(spelling) > 0;
+  }
+
   // Active concurrent fibers
   std::vector<Fiber *> active_fibers;
 
@@ -1418,6 +1454,7 @@ Value vxs_ratio_from_text(VM &vm, const char *text);
 // The binary used to step its fiber once and stop: a program that touched
 // a future ended at the touch, silently, printing nothing more and exiting
 // 0. testcases/test_backends.js found it.
+std::string vxs_qualified_key(VM &vm, Value library, Value name, bool exported);
 bool vxs_run_top_level(VM &vm, ObjClosure *closure, Value &result, std::string &err);
 
 // A number as a double: inexact, and correctly rounded for a bignum or a
