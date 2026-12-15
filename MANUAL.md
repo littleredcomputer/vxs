@@ -1569,6 +1569,29 @@ global. A loop calling a library procedure measured 1.5% slower than the
 same loop at top level, from hashing the longer name on each global
 lookup.
 
+#### vxs's own libraries
+
+Everything in `lib/` but the prelude is a library under `(vxs ...)`:
+`gen`, `dist`, `prop`, `stage`, `mh` and `gibbs` for generative
+functions; `wgsl`, `shadertoy`, `points`, `wrangle`, `cubes`, `gpu` and
+the rest for the GPU; `threefry`. Each is a short `lib/vxs/NAME.sld`,
+which says what it exports and imports, and the code it `include`s from
+`lib/vxs/NAME.scm`. A program imports the ones it uses:
+
+```scheme
+(import (vxs gpu) (vxs points) (vxs wrangle))
+```
+
+A setting a caller changes is a parameter, since nothing outside a
+library can `set!` its names: `(parameterize ((prop-seed 3)) ...)`, and
+`with-staged-f32` is a `parameterize` of `staged-f32?`.
+
+The page starts each program afresh, so it unloads the libraries when a
+program starts (Run, a preset, Clear) and when watch mode sees a changed
+source. The next import loads a library again with its state as new, and
+the top level's earlier imports are gone, so a program that forgets an
+import fails every time rather than using the previous program's copy.
+
 #### Not yet
 
 Phases, `syntax-rules`, `eval` with an environment, and `cond-expand`
@@ -1581,7 +1604,7 @@ the library, and again when the binary starts.
 
 ## 5. Generative functions
 
-`lib/vxs/gen.scm`. A model is an ordinary procedure that calls `at` where it
+`(vxs gen)`. A model is an ordinary procedure that calls `at` where it
 makes a random choice:
 
 ```scheme
@@ -1687,7 +1710,7 @@ it. That field is [§5c](#5c-staging-a-model-read-rather-than-run).
 
 ## 5a. Distributions on the host
 
-`lib/vxs/dist.scm` holds the samplers as a faithful port of `lib/stat.wgsl`,
+`(vxs dist)` holds the samplers as a faithful port of `lib/stat.wgsl`,
 over a native Threefry core. The **log densities are no longer a port**:
 `logpdf-normal`, `logpdf-uniform`, `logpdf-flip` and `logpdf-exponential`
 are written once with `define-dual` ([§5c](#define-dual--one-definition-two-homes))
@@ -2182,7 +2205,7 @@ never be checked against `assess`, and that check is the point.
 
 ## 5d. Rejuvenation: Metropolis-Hastings over a staged log-joint
 
-`lib/vxs/mh.scm` moves a particle's latents and keeps or discards the move on
+`(vxs mh)` moves a particle's latents and keeps or discards the move on
 a log-joint ratio. It is the rejuvenation half of the SMC pipeline and the
 route to it that **asks nothing of the model but its log-joint** —
 [§5e](#5e-conjugate-structure-read-from-the-ir) refuses a model whose
@@ -3642,7 +3665,7 @@ does not need it and why n = 10,000 would.
 
 #### Conjugate structure reads from the IR; the kernel does not exist yet
 
-`lib/vxs/gibbs.scm` answers whether a model has a closed-form conditional at
+`(vxs gibbs)` answers whether a model has a closed-form conditional at
 an address, and recovers its coefficients if it does. It reads the staged
 IR rather than the model source, because the IR is already normal form,
 and the whole reading is static — nothing is witnessed by running the

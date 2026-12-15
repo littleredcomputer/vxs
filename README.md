@@ -96,14 +96,14 @@ Cmd-Option-R rather than the Cmd-Shift-R everything else uses.
 Editing Scheme in a `<textarea>` is no way to write real code, so the
 page can instead watch files you edit in your own editor. Tick **Watch**
 and give it a path (default `../demos/scratch.scm`): the page polls that
-file and every `lib/*.scm` over the same static server, and re-runs on
-save.
+file and every library file under `lib/` over the same static server,
+and re-runs on save.
 
 The part that matters is that the libraries are re-registered on each
-pass. `lib/*.scm` is compiled into the wasm binary at build time, so a
+pass. `lib/` is compiled into the wasm binary at build time, so a
 library edit is normally invisible in the browser until `make` — watch
-mode overrides the baked-in copies with the ones being served, and `load`
-prefers the override. Editing `lib/vxs/points.scm` or `lib/vxs/wgsl.scm` takes
+mode overrides the baked-in copies with the ones being served, and the
+next `import` loads the override. Editing `lib/vxs/points.scm` or `lib/vxs/wgsl.scm` takes
 effect on save, with no rebuild.
 
 ## Embedding from JavaScript
