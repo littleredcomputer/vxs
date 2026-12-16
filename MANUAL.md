@@ -1441,6 +1441,23 @@ nothing for any of it.
 
 ---
 
+### Curried `define`
+
+MIT Scheme's, which SICM and FDG write throughout: a procedure that
+returns a procedure, defined in one form.
+
+```scheme
+(define ((adder a) b) (+ a b))       ; (define (adder a) (lambda (b) (+ a b)))
+((adder 3) 4)                        ; => 7
+
+(define ((L-free-particle mass) local)
+  (* 1/2 mass (square (velocity local))))
+```
+
+Any depth, rest arguments at any level, and inside a body as well as at
+top level. The compiler rewrites it before anything else sees it, so a
+curried procedure is an ordinary closure and costs what one does.
+
 ### `case-lambda`
 
 R7RS-small (originally SRFI 16), now in the prelude. Several declared

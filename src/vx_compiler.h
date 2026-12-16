@@ -232,6 +232,7 @@ public:
         Value rest = Heap::cdr(form);
         Value target = Heap::car(rest);
         Value def_body = Heap::cdr(rest);
+        uncurry_define(target, def_body);
         if (target.is_symbol()) {
           internal_defs.push_back({target, Heap::car(def_body)});
         } else if (Heap::is_cons(target)) {
@@ -329,6 +330,7 @@ private:
         if (op_name == "define") {
           Value target = Heap::car(rest);
           Value def_body = Heap::cdr(rest);
+          uncurry_define(target, def_body);
 
           if (target.is_symbol()) {
             Value key = defined_sym(target, "define");
@@ -1656,6 +1658,19 @@ private:
                           ": binding name must be a symbol, got " +
                           vm.format_value(p.var));
       }
+    }
+  }
+
+  // A curried define, as MIT Scheme has it and SICM writes it:
+  // (define ((f a) b) body...) is (define (f a) (lambda (b) body...)), to
+  // any depth. Peels one level per pass, so target ends as (f a ...).
+  void uncurry_define(Value &target, Value &def_body) {
+    while (Heap::is_cons(target) && Heap::is_cons(Heap::car(target))) {
+      Value lambda_form =
+          vm.heap.cons(Value::from_symbol_id(vm.intern("lambda")),
+                       vm.heap.cons(Heap::cdr(target), def_body));
+      def_body = vm.heap.cons(lambda_form, Value::nil());
+      target = Heap::car(target);
     }
   }
 

@@ -186,5 +186,21 @@
 
 ;; and short-circuits before touching what would fail.
 (assert-equal "and short-circuits" #f (and #f (car '())))
+;; --- curried define, as MIT Scheme and SICM write it ------------------
+
+(define ((adder a) b) (+ a b))
+(assert-equal "curried define, one level" 7 ((adder 3) 4))
+(define (((three a) b) c) (list a b c))
+(assert-equal "curried define, two levels" '(1 2 3) (((three 1) 2) 3))
+(define ((variadic . xs) y) (cons y xs))
+(assert-equal "curried define with a rest argument" '(0 1 2) ((variadic 1 2) 0))
+(define ((counter) . ys) (length ys))
+(assert-equal "a rest argument on the inner level" 3 ((counter) 'a 'b 'c))
+(define (inner-curried x)
+  (define ((scale k) v) (* k v))
+  ((scale x) 10))
+(assert-equal "curried internal define" 30 (inner-curried 3))
+(define ((fact-maker) n) (if (= n 0) 1 (* n ((fact-maker) (- n 1)))))
+(assert-equal "a curried procedure may call itself" 120 ((fact-maker) 5))
 
 (suite-summary)
