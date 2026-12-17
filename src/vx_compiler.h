@@ -1057,6 +1057,40 @@ private:
             return;
           }
 
+          // Inline, one binding after another: each initializer is
+          // compiled where the names before it are in scope, then its name
+          // takes the next local slot. That is what nested inline lets
+          // would emit, without nesting: a let* of n bindings costs the
+          // compiler n iterations here, where nested lets cost n levels of
+          // C++ recursion and overflowed the browser's 64 KB stack at a
+          // few hundred bindings (a generated straight-line tape is
+          // thousands). A body that opens with internal defines is
+          // compiled as (let () body...), which gives them their own scope.
+          if (!VXS_INLINE_LET_DISABLED) {
+            size_t saved_locals = locals.size();
+            for (const auto &pr : pairs) {
+              compile_expr(pr.val, chunk, false);
+              int slot = add_local(vm.get_symbol_name(pr.var.as_symbol_id()));
+              emit_op(OP_INIT_LOCAL, static_cast<uint16_t>(slot), chunk);
+            }
+            if (body_starts_with_define(body)) {
+              compile_expr(vm.heap.cons(let_sym, vm.heap.cons(Value::nil(), body)),
+                           chunk, is_tail);
+            } else if (body.is_nil()) {
+              chunk.code.push_back(OP_UNSPECIFIED);
+            } else {
+              Value bexp = body;
+              while (Heap::is_cons(bexp)) {
+                bool is_last = Heap::cdr(bexp).is_nil();
+                compile_expr(Heap::car(bexp), chunk, is_last && is_tail);
+                if (!is_last) chunk.code.push_back(OP_POP);
+                bexp = Heap::cdr(bexp);
+              }
+            }
+            locals.resize(saved_locals);
+            return;
+          }
+
           Value current = vm.heap.cons(
               let_sym,
               vm.heap.cons(

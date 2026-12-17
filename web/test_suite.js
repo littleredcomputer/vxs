@@ -38,6 +38,9 @@ const TEST_DEFINITIONS = [
 
   // 5. Special Forms & Macros
   { id: 'form-named-let', name: 'Named Let Tail Recursion', code: '(let loop ((i 0) (sum 0)) (if (> i 10) sum (loop (+ i 1) (+ sum i))))', expectOk: true, expectResult: '55' },
+  // A generated tape: let* of 2,000 bindings. Compiled as nested lets, this
+  // was 2,000 levels of C++ recursion and overflowed the 64 KB wasm stack.
+  { id: 'form-long-let-star', name: 'let* of 2,000 Bindings', code: '(defmacro (long-let* n) (let ((v (lambda (i) (string->symbol (string-append "v" (number->string i)))))) (let loop ((i 1) (bs (list (list (v 0) 0)))) (if (> i n) `(let* ,(reverse bs) ,(v n)) (loop (+ i 1) (cons (list (v i) `(+ ,(v (- i 1)) 1)) bs)))))) (long-let* 2000)', expectOk: true, expectResult: '2000' },
   { id: 'form-let-star', name: 'Sequential let*', code: '(let* ((x 10) (y (+ x 5)) (z (* y 2))) z)', expectOk: true, expectResult: '30' },
   { id: 'form-do', name: 'Do Iteration Macro', code: '(do ((i 0 (+ i 1)) (acc 0 (+ acc i))) ((= i 5) acc))', expectOk: true, expectResult: '10' },
   { id: 'form-cond', name: 'Cond Multi-Branch', code: '(cond ((= 1 2) \'no) ((= 2 2) \'yes) (else \'other))', expectOk: true, expectResult: 'yes' },

@@ -186,6 +186,30 @@
 
 ;; and short-circuits before touching what would fail.
 (assert-equal "and short-circuits" #f (and #f (car '())))
+;; --- let*, one binding after another ---------------------------------
+
+(assert-equal "let* sees earlier bindings" 3 (let* ((a 1) (b (+ a 1))) (+ a b)))
+(assert-equal "let* may rebind a name" 2 (let* ((x 1) (x (+ x 1))) x))
+(define captured-in-let* '())
+(do ((i 0 (+ i 1))) ((= i 3))
+  (let* ((j i) (k (* j 10)))
+    (set! captured-in-let* (cons (lambda () (+ j k)) captured-in-let*))))
+(assert-equal "let* binds afresh on each entry" '(22 11 0) (map (lambda (f) (f)) captured-in-let*))
+(assert-equal "a let* body may open with defines" 6
+              (let* ((a 2)) (define (twice x) (* 2 x)) (+ a (twice a))))
+(assert-equal "a let* body's last form is in tail position" 'done
+              (let loop ((n 100000)) (let* ((m (- n 1))) (if (= m 0) 'done (loop m)))))
+;; (long-let* n) is (let* ((v0 0) (v1 (+ v0 1)) ... (vn (+ vn-1 1))) vn),
+;; written out by the macro: a generated tape of n bindings.
+(defmacro (long-let* n)
+  (let ((v (lambda (i) (string->symbol (string-append "v" (number->string i))))))
+    (let loop ((i 1) (bindings (list (list (v 0) 0))))
+      (if (> i n)
+          `(let* ,(reverse bindings) ,(v n))
+          (loop (+ i 1) (cons (list (v i) `(+ ,(v (- i 1)) 1)) bindings))))))
+(assert-equal "a let* of 20,000 bindings compiles without deep recursion" 20000
+              (long-let* 20000))
+
 ;; --- curried define, as MIT Scheme and SICM write it ------------------
 
 (define ((adder a) b) (+ a b))
