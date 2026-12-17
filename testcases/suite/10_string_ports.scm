@@ -242,4 +242,35 @@
 (assert-equal "write is as before" "(1 \"a\" #\\b 2u)"
               (call-with-output-string (lambda (p) (write (list 1 "a" #\b 2u) p))))
 
+;; --- write labels cycles, as R7RS write does -------------------------------
+(define (written-cycle x) (call-with-output-string (lambda (p) (write x p))))
+(define circular (list 1 2 3))
+(set-cdr! (cddr circular) circular)
+(assert-equal "a circular list is labelled where it starts" "#0=(1 2 3 . #0#)" (written-cycle circular))
+(define holds-itself (list 'a 'b))
+(set-car! (cdr holds-itself) holds-itself)
+(assert-equal "a list that holds itself" "#0=(a #0#)" (written-cycle holds-itself))
+(define tail-loop (list 1 2))
+(set-cdr! (cdr tail-loop) (cdr tail-loop))
+(assert-equal "a cycle in the tail labels the tail" "(1 . #0=(2 . #0#))" (written-cycle tail-loop))
+(define v (vector 1 2))
+(vector-set! v 1 v)
+(assert-equal "a vector that holds itself" "#0=[1 #0#]" (written-cycle v))
+(define m (make-map))
+(map-set! m 'self m)
+(assert-equal "a map that holds itself" "#0={self #0#}" (written-cycle m))
+(define-record-type <cyclic-box> (cyclic-box x) cyclic-box? (x cyclic-box-x set-cyclic-box-x!))
+(define b (cyclic-box 1))
+(set-cyclic-box-x! b b)
+(assert-equal "a record that holds itself" "#0=#<cyclic-box #0#>" (written-cycle b))
+(define two (list 'x))
+(assert-equal "sharing that is no cycle prints as often as it occurs" "((x) (x))"
+              (written-cycle (list two two)))
+(define pair-cycle (list (list 'a)))
+(set-cdr! (car pair-cycle) pair-cycle)
+(assert-equal "two cycles' labels count up" "#0=((a . #0#))" (written-cycle pair-cycle))
+(define long (let loop ((i 0) (acc '())) (if (= i 200000) acc (loop (+ i 1) (cons i acc)))))
+(assert-equal "a long list costs no C++ frames to look over" 200000
+              (string-length (let ((s (written-cycle (list long)))) (substring s 0 200000))))
+
 (suite-summary)

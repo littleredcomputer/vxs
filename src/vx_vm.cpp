@@ -165,7 +165,175 @@ bool VM::record_write_hook(Value v, Value &datum) const {
   return !Heap::is_record(datum);
 }
 
+// write: v with datum labels for its cycles. A first pass finds the
+// objects reached again while still on the path from v (a walk with its
+// own stack, so a long or deep datum costs no C++ frames there), and
+// format_datum numbers them as it meets them. Shared structure that is
+// not a cycle prints as often as it occurs, as R7RS write has it. A
+// record with a write procedure is a leaf here: the datum it gives is
+// printed as a value of its own, with labels of its own.
 std::string VM::format_value(Value v) const {
+  if (!is_compound(v)) return format_datum(v);
+  std::unordered_map<const Obj *, long> labels;
+  find_cycles(v, labels);
+  struct Restore {
+    const VM *vm;
+    std::unordered_map<const Obj *, long> *labels;
+    long next;
+    ~Restore() { vm->print_labels = labels; vm->next_print_label = next; }
+  } restore{this, print_labels, next_print_label};
+  print_labels = labels.empty() ? nullptr : &labels;
+  next_print_label = 0;
+  return format_datum(v);
+}
+
+bool VM::is_compound(Value v) const {
+  if (!v.is_ptr()) return false;
+  switch (v.as_ptr<Obj>()->type) {
+    case ObjType::Cons: case ObjType::Vector: case ObjType::Map: case ObjType::Record: return true;
+    default: return false;
+  }
+}
+
+// Whether a record prints as the datum its type's write procedure gives
+// (if that procedure succeeds), rather than field by field.
+bool VM::prints_by_hook(Value v) const {
+  return !record_type_slot(v, RECORD_TYPE_WRITE).is_false() && write_hook_depth < 32;
+}
+
+void VM::find_cycles(Value root, std::unordered_map<const Obj *, long> &labels) const {
+  std::unordered_map<const Obj *, bool> on_path;   // false once finished
+  struct Step { Value v; bool leaving; };
+  std::vector<Step> todo{{root, false}};
+  auto visit = [&](Value c) { if (is_compound(c)) todo.push_back({c, false}); };
+  while (!todo.empty()) {
+    Step step = todo.back();
+    todo.pop_back();
+    const Obj *o = step.v.as_ptr<Obj>();
+    if (step.leaving) { on_path[o] = false; continue; }
+    auto it = on_path.find(o);
+    if (it != on_path.end()) {
+      if (it->second) labels[o] = -1;            // back on the path: a cycle
+      continue;
+    }
+    on_path[o] = true;
+    todo.push_back({step.v, true});
+    switch (o->type) {
+      case ObjType::Cons: visit(Heap::car(step.v)); visit(Heap::cdr(step.v)); break;
+      case ObjType::Vector: {
+        const ObjVector *ov = o->as<ObjVector>();
+        for (uint32_t i = 0; i < ov->size; ++i) visit(ov->get(i));
+        break;
+      }
+      case ObjType::Map:
+        for (const auto &e : o->as<ObjMap>()->entries) { visit(e.first); visit(e.second); }
+        break;
+      case ObjType::Record: {
+        const ObjRecord *rec = o->as<ObjRecord>();
+        if (rec->tag == record_type_tag || rec->tag == generic_operator_type || prints_by_hook(step.v)) break;
+        for (Value f : rec->fields) visit(f);
+        break;
+      }
+      default: break;
+    }
+  }
+}
+
+// A pair, vector, map or record, its parts by format_datum, so under the
+// labels of the value being written.
+std::string VM::format_compound(Value v) const {
+  Obj *obj = v.as_ptr<Obj>();
+  switch (obj->type) {
+    case ObjType::Cons: {
+      std::string s = "(";
+      Value cur = v;
+      bool first = true;
+      // A later pair with a label of its own is a tail of its own:
+      // ( ... . #n#) or ( ... . #n=( ... )).
+      while (Heap::is_cons(cur) &&
+             (first || !print_labels || !print_labels->count(cur.as_ptr<Obj>()))) {
+        if (!first) s += " ";
+        first = false;
+        s += format_datum(Heap::car(cur));
+        cur = Heap::cdr(cur);
+      }
+      if (!cur.is_nil()) {
+        s += " . " + format_datum(cur);
+      }
+      s += ")";
+      return s;
+    }
+    case ObjType::Vector: {
+      ObjVector *ov = obj->as<ObjVector>();
+      std::string s = "[";
+      for (uint32_t i = 0; i < ov->size; ++i) {
+        if (i > 0) s += " ";
+        s += format_datum(ov->get(i));
+      }
+      s += "]";
+      return s;
+    }
+    case ObjType::Map: {
+      ObjMap *m = obj->as<ObjMap>();
+      std::string s = "{";
+      for (size_t i = 0; i < m->entries.size(); ++i) {
+        if (i > 0) s += " ";
+        s += format_datum(m->entries[i].first) + " " + format_datum(m->entries[i].second);
+      }
+      s += "}";
+      return s;
+    }
+    case ObjType::Record: {
+      ObjRecord *rec = obj->as<ObjRecord>();
+      // A record type's own record prints as the type, and a generic
+      // operator by its name.
+      if (rec->tag == record_type_tag) return "#<record-type " + format_value(rec->fields[0]) + ">";
+      if (rec->tag == generic_operator_type)
+        return "#<generic-operator " + format_value(rec->fields[GENERIC_NAME]) + ">";
+      // A type with a write procedure prints as the datum it gives.
+      // The depth counts the printing of the datum too, which is where a
+      // datum holding its own record would recurse.
+      Value datum;
+      if (write_hook_depth < 32) {
+        ++write_hook_depth;
+        const bool hooked = record_write_hook(v, datum);
+        std::string out;
+        if (hooked) {
+          VM *self = const_cast<VM *>(this);
+          self->push_temp_root(&datum);   // printing it may run more hooks, which allocate
+          out = format_value(datum);
+          self->pop_temp_root();
+        }
+        --write_hook_depth;
+        if (hooked) return out;
+      }
+      // R7RS spells type names <point>, and #<<point> 3 4> reads badly.
+      // Strip the brackets the convention adds rather than making every
+      // caller pass a second, undecorated name.
+      std::string nm = format_value(rec->name);
+      if (nm.size() > 2 && nm.front() == '<' && nm.back() == '>') {
+        nm = nm.substr(1, nm.size() - 2);
+      }
+      std::string out = "#<" + nm;
+      if (prints_by_hook(v)) {
+        // Its write procedure failed, and find_cycles did not look
+        // inside: each field is a value of its own, one level deeper, so
+        // that a field holding this record ends in plain records, whose
+        // cycles are found.
+        ++write_hook_depth;
+        for (Value f : rec->fields) out += " " + format_value(f);
+        --write_hook_depth;
+      } else {
+        for (Value f : rec->fields) out += " " + format_datum(f);
+      }
+      return out + ">";
+    }
+    default:
+      return format_datum(v);
+  }
+}
+
+std::string VM::format_datum(Value v) const {
   if (v.is_int()) {
     return std::to_string(v.as_int());
   }
@@ -225,41 +393,16 @@ std::string VM::format_value(Value v) const {
   if (v.is_ptr()) {
     Obj *obj = v.as_ptr<Obj>();
     switch (obj->type) {
-      case ObjType::Cons: {
-        std::string s = "(";
-        Value cur = v;
-        bool first = true;
-        while (Heap::is_cons(cur)) {
-          if (!first) s += " ";
-          first = false;
-          s += format_value(Heap::car(cur));
-          cur = Heap::cdr(cur);
+      case ObjType::Cons: case ObjType::Vector: case ObjType::Map: case ObjType::Record: {
+        if (print_labels) {
+          auto it = print_labels->find(obj);
+          if (it != print_labels->end()) {
+            if (it->second >= 0) return "#" + std::to_string(it->second) + "#";
+            it->second = next_print_label++;
+            return "#" + std::to_string(it->second) + "=" + format_compound(v);
+          }
         }
-        if (!cur.is_nil()) {
-          s += " . " + format_value(cur);
-        }
-        s += ")";
-        return s;
-      }
-      case ObjType::Vector: {
-        ObjVector *ov = obj->as<ObjVector>();
-        std::string s = "[";
-        for (uint32_t i = 0; i < ov->size; ++i) {
-          if (i > 0) s += " ";
-          s += format_value(ov->get(i));
-        }
-        s += "]";
-        return s;
-      }
-      case ObjType::Map: {
-        ObjMap *m = obj->as<ObjMap>();
-        std::string s = "{";
-        for (size_t i = 0; i < m->entries.size(); ++i) {
-          if (i > 0) s += " ";
-          s += format_value(m->entries[i].first) + " " + format_value(m->entries[i].second);
-        }
-        s += "}";
-        return s;
+        return format_compound(v);
       }
       case ObjType::String: {
         ObjString *os = obj->as<ObjString>();
@@ -282,41 +425,6 @@ std::string VM::format_value(Value v) const {
       case ObjType::Subr: {
         ObjSubr *subr = obj->as<ObjSubr>();
         return "#<primitive:" + std::string(subr->name) + ">";
-      }
-      case ObjType::Record: {
-        ObjRecord *rec = obj->as<ObjRecord>();
-        // A record type's own record prints as the type, and a generic
-        // operator by its name.
-        if (rec->tag == record_type_tag) return "#<record-type " + format_value(rec->fields[0]) + ">";
-        if (rec->tag == generic_operator_type)
-          return "#<generic-operator " + format_value(rec->fields[GENERIC_NAME]) + ">";
-        // A type with a write procedure prints as the datum it gives.
-        // The depth counts the printing of the datum too, which is where a
-        // datum holding its own record would recurse.
-        Value datum;
-        if (write_hook_depth < 32) {
-          ++write_hook_depth;
-          const bool hooked = record_write_hook(v, datum);
-          std::string out;
-          if (hooked) {
-            VM *self = const_cast<VM *>(this);
-            self->push_temp_root(&datum);   // printing it may run more hooks, which allocate
-            out = format_value(datum);
-            self->pop_temp_root();
-          }
-          --write_hook_depth;
-          if (hooked) return out;
-        }
-        // R7RS spells type names <point>, and #<<point> 3 4> reads badly.
-        // Strip the brackets the convention adds rather than making every
-        // caller pass a second, undecorated name.
-        std::string nm = format_value(rec->name);
-        if (nm.size() > 2 && nm.front() == '<' && nm.back() == '>') {
-          nm = nm.substr(1, nm.size() - 2);
-        }
-        std::string out = "#<" + nm;
-        for (Value f : rec->fields) out += " " + format_value(f);
-        return out + ">";
       }
       case ObjType::Generator: {
         ObjGenerator *g = obj->as<ObjGenerator>();

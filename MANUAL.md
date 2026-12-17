@@ -1379,6 +1379,15 @@ own accessors: `:write direct-x` works, because the type is defined last.
   stops after 32 levels. While an error message is being made, a record
   prints raw.
 
+**Cycles.** `write`, `display` and the REPL label a cycle as R7RS `write`
+does: an object reached again while it is still being printed is `#n=`
+where it first appears and `#n#` after, so a circular list prints as
+`#0=(1 2 3 . #0#)` and a record that holds itself as
+`#0=#<box #0#>`, where it once recursed until the process died. Sharing
+that is no cycle prints in full wherever it occurs. The labels are found
+by a walk with its own stack, before printing; a `:write` datum is a value
+of its own, with labels of its own. The reader does not read labels back.
+
 The type itself is a record (its descriptor), which prints as
 `#<record-type <up>>`; nothing outside the VM can take it apart.
 

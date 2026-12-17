@@ -615,6 +615,12 @@ struct VM {
   // (R7RS: as if by write-string and write-char). Cleared while a write
   // procedure runs, since that is code of its own, which may call write.
   mutable bool display_mode = false;
+  // Datum labels for the value being written, as R7RS write has them: a
+  // compound object reached again while it is still being printed (a
+  // cycle) is #n= where it is first printed and #n# after. -1 marks one
+  // not yet numbered; null, no cycles. See format_value.
+  mutable std::unordered_map<const Obj *, long> *print_labels = nullptr;
+  mutable long next_print_label = 0;
 
   // Field i of v's record type, or #f if v is no record or its type has
   // no descriptor.
@@ -1331,6 +1337,11 @@ public:
 
   // String formatting / printing
   std::string format_value(Value v) const;
+  std::string format_datum(Value v) const;
+  std::string format_compound(Value v) const;
+  void find_cycles(Value v, std::unordered_map<const Obj *, long> &labels) const;
+  bool is_compound(Value v) const;
+  bool prints_by_hook(Value v) const;
   bool record_write_hook(Value v, Value &datum) const;
   void display_value(Value v, std::ostream &os) const;
 
